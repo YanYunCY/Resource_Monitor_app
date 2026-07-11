@@ -53,4 +53,27 @@ if(WIN32)
     endif()
     resource_monitor_enable_warnings(tray_icon_test)
     add_test(NAME resource_monitor.tray_icon_test COMMAND tray_icon_test)
+
+    if(RESOURCE_MONITOR_BUILD_WIN32_APP)
+        add_executable(resource_monitor_win32_smoke_test win32_smoke_test.cpp)
+        target_link_libraries(resource_monitor_win32_smoke_test PRIVATE
+            ResourceMonitor::Win32Support
+        )
+        target_include_directories(resource_monitor_win32_smoke_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}
+        )
+        target_compile_definitions(resource_monitor_win32_smoke_test PRIVATE
+            RESOURCE_MONITOR_EXE_PATH=L"$<TARGET_FILE:ResourceMonitor>"
+        )
+        if(MSVC)
+            target_compile_options(resource_monitor_win32_smoke_test PRIVATE /utf-8)
+        endif()
+        resource_monitor_enable_warnings(resource_monitor_win32_smoke_test)
+        add_dependencies(resource_monitor_win32_smoke_test ResourceMonitor)
+        add_test(
+            NAME resource_monitor.win32_smoke
+            COMMAND resource_monitor_win32_smoke_test
+        )
+        set_tests_properties(resource_monitor.win32_smoke PROPERTIES TIMEOUT 30)
+    endif()
 endif()

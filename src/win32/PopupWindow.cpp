@@ -45,10 +45,12 @@ bool PopupWindow::ensureWindowClass(HINSTANCE instance) noexcept
 
 PopupWindow::PopupWindow(
     D2DRenderer& renderer,
-    VisibilityChanged visibilityChanged
+    VisibilityChanged visibilityChanged,
+    PaintCompleted paintCompleted
 )
     : renderer_(renderer),
-      visibilityChanged_(std::move(visibilityChanged))
+      visibilityChanged_(std::move(visibilityChanged)),
+      paintCompleted_(std::move(paintCompleted))
 {
 }
 
@@ -173,6 +175,11 @@ HWND PopupWindow::handle() const noexcept
     return window_;
 }
 
+std::uint64_t PopupWindow::paintCount() const noexcept
+{
+    return paintCount_;
+}
+
 void PopupWindow::destroy() noexcept
 {
     HWND window = window_;
@@ -237,7 +244,16 @@ LRESULT PopupWindow::handleMessage(
         PAINTSTRUCT paint{};
         BeginPaint(window_, &paint);
         if (visible()) {
-            static_cast<void>(renderer_.paint(window_, displayState_));
+            const HRESULT paintResult = renderer_.paint(window_, displayState_);
+            if (SUCCEEDED(paintResult)) {
+                ++paintCount_;
+                try {
+                    if (paintCompleted_) {
+                        paintCompleted_();
+                    }
+                } catch (...) {
+                }
+            }
         }
         EndPaint(window_, &paint);
         return 0;

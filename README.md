@@ -11,10 +11,10 @@
 - 合成采集器，用于生成可重复验证的 CPU 指标；
 - 隐藏 Win32 宿主窗口、托盘图标和弹出面板；
 - Direct2D/DirectWrite 绘制路径；
-- CTest 测试套件；
+- CTest 测试套件，包含由 Job Object 兜底清理的跨进程 Win32 smoke protocol；
 - Visual Studio 2022 x64 Debug/Release 预设和可复用的编译器警告配置。
 
-应用当前只使用合成采样：CPU 使用率为演示数据，CPU 温度明确显示为不可用。尚未实现真实硬件、历史、设置、自启或跨进程 smoke protocol。`RESOURCE_MONITOR_BUILD_WIN32_APP` 控制 Windows 应用目标；非 Windows 环境仍可配置和使用平台无关核心。
+应用当前只使用合成采样：CPU 使用率为演示数据，CPU 温度明确显示为不可用。跨进程 smoke protocol 仅在测试以 `--smoke-test` 和唯一 token 启动时启用，用于验证真实进程中的托盘注册、首个快照、弹窗切换、隐藏按需绘制、重复切换稳定性和正常退出；普通启动不会创建该协议。尚未实现真实硬件、历史、设置或自启。`RESOURCE_MONITOR_BUILD_WIN32_APP` 控制 Windows 应用目标；非 Windows 环境仍可配置和使用平台无关核心。
 
 ## 技术路线与开发环境
 

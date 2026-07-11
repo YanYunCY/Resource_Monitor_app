@@ -55,6 +55,7 @@ if(WIN32)
     add_library(resource_monitor_win32_support STATIC
         win32/D2DRenderer.cpp
         win32/PopupWindow.cpp
+        win32/SmokeProtocol.cpp
         win32/TrayIcon.cpp
     )
 

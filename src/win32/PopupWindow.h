@@ -6,6 +6,7 @@
 
 #include <windows.h>
 
+#include <cstdint>
 #include <functional>
 
 namespace resource_monitor::win32 {
@@ -13,8 +14,13 @@ namespace resource_monitor::win32 {
 class PopupWindow final {
 public:
     using VisibilityChanged = std::function<void(PanelVisibility)>;
+    using PaintCompleted = std::function<void()>;
 
-    PopupWindow(D2DRenderer& renderer, VisibilityChanged visibilityChanged);
+    PopupWindow(
+        D2DRenderer& renderer,
+        VisibilityChanged visibilityChanged,
+        PaintCompleted paintCompleted = {}
+    );
     ~PopupWindow() noexcept;
 
     PopupWindow(const PopupWindow&) = delete;
@@ -32,6 +38,7 @@ public:
 
     [[nodiscard]] bool visible() const noexcept;
     [[nodiscard]] HWND handle() const noexcept;
+    [[nodiscard]] std::uint64_t paintCount() const noexcept;
 
     void destroy() noexcept;
 
@@ -51,9 +58,11 @@ private:
 
     D2DRenderer& renderer_;
     VisibilityChanged visibilityChanged_;
+    PaintCompleted paintCompleted_;
     MonitorDisplayState displayState_{};
     HWND window_ = nullptr;
     PanelVisibility visibility_ = PanelVisibility::Hidden;
+    std::uint64_t paintCount_ = 0U;
 };
 
 } // namespace resource_monitor::win32
