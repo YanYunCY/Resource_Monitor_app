@@ -4,6 +4,7 @@
 #include "core/SnapshotMailbox.h"
 #include "win32/D2DRenderer.h"
 #include "win32/PopupWindow.h"
+#include "win32/SmokeProtocol.h"
 #include "win32/TrayIcon.h"
 
 #include <windows.h>
@@ -26,10 +27,13 @@ private:
     };
 
     [[nodiscard]] bool initialize(HINSTANCE instance);
+    [[nodiscard]] bool initializeSmokeState();
     [[nodiscard]] int runMessageLoop();
     [[nodiscard]] bool createHostWindow(HINSTANCE instance);
     void publishSnapshot(HWND notificationWindow, Snapshot snapshot) noexcept;
     void consumeLatestSnapshot() noexcept;
+    void publishSmokeState() noexcept;
+    void releaseSmokeState() noexcept;
     void requestExit() noexcept;
     void shutdown() noexcept;
 
@@ -47,6 +51,11 @@ private:
     std::unique_ptr<TrayIcon> tray_;
     std::unique_ptr<SamplingCoordinator> sampling_;
     ShellNotifyIconGateway shellGateway_;
+    std::unique_ptr<smoke::Configuration> smokeConfiguration_;
+    HANDLE smokeMapping_ = nullptr;
+    smoke::SharedState* smokeState_ = nullptr;
+    MonitorDisplayState displayState_{};
+    bool snapshotReady_ = false;
 };
 
 } // namespace resource_monitor::win32

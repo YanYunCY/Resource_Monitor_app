@@ -6,12 +6,13 @@
 #include <windowsx.h>
 
 #include <chrono>
+#include <cstring>
+#include <new>
 #include <utility>
 
 namespace resource_monitor::win32 {
 namespace {
 
-constexpr wchar_t kHostClassName[] = L"ResourceMonitor.HostWindow";
 constexpr wchar_t kHostWindowName[] = L"Resource Monitor Host";
 constexpr wchar_t kTrayTooltip[] = L"资源监视器";
 
@@ -23,7 +24,7 @@ bool ensureHostClass(HINSTANCE instance) noexcept
     windowClass.hInstance = instance;
     windowClass.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
     windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    windowClass.lpszClassName = kHostClassName;
+    windowClass.lpszClassName = smoke::kHostClassName;
 
     if (RegisterClassExW(&windowClass) != 0U) {
         return true;
@@ -34,7 +35,7 @@ bool ensureHostClass(HINSTANCE instance) noexcept
 
     WNDCLASSEXW existing{};
     existing.cbSize = sizeof(existing);
-    return GetClassInfoExW(instance, kHostClassName, &existing) != FALSE
+    return GetClassInfoExW(instance, smoke::kHostClassName, &existing) != FALSE
         && existing.lpfnWndProc == &AppController::hostWindowProcedure;
 }
 
@@ -43,10 +44,18 @@ bool ensureHostClass(HINSTANCE instance) noexcept
 int AppController::run(HINSTANCE instance, int showCommand, const wchar_t* commandLine)
 {
     (void)showCommand;
-    (void)commandLine;
     instance_ = instance;
 
     try {
+        const smoke::ParseResult smokeArguments = smoke::parseCommandLine(commandLine);
+        if (smokeArguments.status == smoke::ParseStatus::Invalid) {
+            return smoke::kInvalidArgumentsExitCode;
+        }
+        if (smokeArguments.status == smoke::ParseStatus::Enabled) {
+            smokeConfiguration_ = std::make_unique<smoke::Configuration>(
+                smokeArguments.configuration
+            );
+        }
         if (!initialize(instance)) {
             shutdown();
             return 1;
@@ -68,11 +77,18 @@ bool AppController::initialize(HINSTANCE instance)
         return false;
     }
 
-    popup_ = std::make_unique<PopupWindow>(renderer_, [this](PanelVisibility visibility) noexcept {
-        if (lifecycle_ == Lifecycle::Running && sampling_) {
-            sampling_->setForeground(usesForegroundSampling(visibility));
+    popup_ = std::make_unique<PopupWindow>(
+        renderer_,
+        [this](PanelVisibility visibility) noexcept {
+            if (lifecycle_ == Lifecycle::Running && sampling_) {
+                sampling_->setForeground(usesForegroundSampling(visibility));
+            }
+            publishSmokeState();
+        },
+        [this]() noexcept {
+            publishSmokeState();
         }
-    });
+    );
     if (!popup_->create(instance, hostWindow_)) {
         return false;
     }
@@ -86,9 +102,13 @@ bool AppController::initialize(HINSTANCE instance)
             kTrayTooltip)) {
         return false;
     }
+    if (!initializeSmokeState()) {
+        return false;
+    }
 
     const HWND notificationWindow = hostWindow_;
     lifecycle_ = Lifecycle::Running;
+    publishSmokeState();
     sampling_ = std::make_unique<SamplingCoordinator>(
         std::make_unique<SyntheticCollector>(),
         SamplingIntervals{
@@ -113,10 +133,13 @@ bool AppController::createHostWindow(HINSTANCE instance)
         return false;
     }
 
+    const wchar_t* windowName = smokeConfiguration_
+        ? smokeConfiguration_->hostWindowName.c_str()
+        : kHostWindowName;
     hostWindow_ = CreateWindowExW(
         WS_EX_TOOLWINDOW,
-        kHostClassName,
-        kHostWindowName,
+        smoke::kHostClassName,
+        windowName,
         WS_OVERLAPPED,
         0,
         0,
@@ -127,7 +150,44 @@ bool AppController::createHostWindow(HINSTANCE instance)
         instance,
         this
     );
-    return hostWindow_ != nullptr;
+    return hostWindow_ != nullptr && SetWindowTextW(hostWindow_, windowName) != FALSE;
+}
+
+bool AppController::initializeSmokeState()
+{
+    if (!smokeConfiguration_) {
+        return true;
+    }
+
+    smokeMapping_ = CreateFileMappingW(
+        INVALID_HANDLE_VALUE,
+        nullptr,
+        PAGE_READWRITE,
+        0,
+        static_cast<DWORD>(sizeof(smoke::SharedState)),
+        smokeConfiguration_->mappingName.c_str()
+    );
+    if (smokeMapping_ == nullptr) {
+        return false;
+    }
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        releaseSmokeState();
+        return false;
+    }
+
+    void* view = MapViewOfFile(
+        smokeMapping_,
+        FILE_MAP_ALL_ACCESS,
+        0,
+        0,
+        sizeof(smoke::SharedState)
+    );
+    if (view == nullptr) {
+        releaseSmokeState();
+        return false;
+    }
+    smokeState_ = new (view) smoke::SharedState{};
+    return true;
 }
 
 int AppController::runMessageLoop()
@@ -166,9 +226,57 @@ void AppController::consumeLatestSnapshot() noexcept
     }
     try {
         if (auto snapshot = mailbox_.takeLatest()) {
-            popup_->setDisplayState(MonitorDisplayState::fromSnapshot(*snapshot));
+            displayState_ = MonitorDisplayState::fromSnapshot(*snapshot);
+            snapshotReady_ = true;
+            popup_->setDisplayState(displayState_);
+            publishSmokeState();
         }
     } catch (...) {
+    }
+}
+
+void AppController::publishSmokeState() noexcept
+{
+    if (smokeState_ == nullptr) {
+        return;
+    }
+
+    InterlockedIncrement(&smokeState_->publicationSequence);
+    MemoryBarrier();
+    smokeState_->size = sizeof(smoke::SharedState);
+    smokeState_->version = smoke::kProtocolVersion;
+    smokeState_->processId = GetCurrentProcessId();
+    smokeState_->trayAdded = tray_ && tray_->added() ? 1U : 0U;
+    smokeState_->popupVisible = popup_ && popup_->visible() ? 1U : 0U;
+    smokeState_->snapshotReady = snapshotReady_ ? 1U : 0U;
+    smokeState_->popupHandle = popup_
+        ? static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(popup_->handle()))
+        : 0U;
+    smokeState_->snapshotSequence = displayState_.sequence;
+    smokeState_->paintCount = popup_ ? popup_->paintCount() : 0U;
+    smoke::copyMetricText(displayState_.cpuUsage.valueText, smokeState_->cpuUsageValue);
+    smoke::copyMetricText(displayState_.cpuUsage.statusText, smokeState_->cpuUsageStatus);
+    smoke::copyMetricText(
+        displayState_.cpuTemperature.valueText,
+        smokeState_->cpuTemperatureValue
+    );
+    smoke::copyMetricText(
+        displayState_.cpuTemperature.statusText,
+        smokeState_->cpuTemperatureStatus
+    );
+    MemoryBarrier();
+    InterlockedIncrement(&smokeState_->publicationSequence);
+}
+
+void AppController::releaseSmokeState() noexcept
+{
+    if (smokeState_ != nullptr) {
+        UnmapViewOfFile(smokeState_);
+        smokeState_ = nullptr;
+    }
+    if (smokeMapping_ != nullptr) {
+        CloseHandle(smokeMapping_);
+        smokeMapping_ = nullptr;
     }
 }
 
@@ -188,12 +296,15 @@ void AppController::shutdown() noexcept
     lifecycle_ = Lifecycle::ShuttingDown;
 
     sampling_.reset();
+    publishSmokeState();
     if (tray_) {
         tray_->remove();
+        publishSmokeState();
         tray_.reset();
     }
     if (popup_) {
         popup_->destroy();
+        publishSmokeState();
         popup_.reset();
     }
     renderer_.shutdown();
@@ -203,6 +314,7 @@ void AppController::shutdown() noexcept
         DestroyWindow(host);
     }
     lifecycle_ = Lifecycle::Destroyed;
+    releaseSmokeState();
 }
 
 LRESULT CALLBACK AppController::hostWindowProcedure(
@@ -244,8 +356,27 @@ LRESULT AppController::handleHostMessage(
     if (message == taskbarCreatedMessage_) {
         if (lifecycle_ == Lifecycle::Running && tray_) {
             static_cast<void>(tray_->restoreAfterTaskbarCreated());
+            publishSmokeState();
         }
         return 0;
+    }
+    if (smokeConfiguration_ && wParam == smokeConfiguration_->cookie) {
+        if (message == smoke::kQueryMessage) {
+            publishSmokeState();
+            return static_cast<LRESULT>(smoke::kProtocolVersion);
+        }
+        if (message == smoke::kToggleMessage) {
+            if (lifecycle_ == Lifecycle::Running && popup_) {
+                popup_->toggle();
+                publishSmokeState();
+                return TRUE;
+            }
+            return FALSE;
+        }
+        if (message == smoke::kExitMessage) {
+            requestExit();
+            return TRUE;
+        }
     }
 
     switch (message) {

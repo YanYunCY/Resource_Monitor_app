@@ -1,4 +1,5 @@
 #include "win32/AppController.h"
+#include "win32/SmokeProtocol.h"
 
 #include <windows.h>
 
@@ -22,7 +23,8 @@ int APIENTRY wWinMain(
     try {
         resource_monitor::win32::AppController controller;
         exitCode = controller.run(instance, showCommand, commandLine);
-        if (exitCode != 0) {
+        if (exitCode != 0
+            && exitCode != resource_monitor::win32::smoke::kInvalidArgumentsExitCode) {
             MessageBoxW(nullptr, L"应用初始化或运行失败。", L"Resource Monitor", MB_OK | MB_ICONERROR);
         }
     } catch (...) {
