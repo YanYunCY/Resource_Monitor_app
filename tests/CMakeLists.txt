@@ -1,0 +1,54 @@
+add_executable(resource_monitor_build_contract_test
+    build_contract_test.cpp
+)
+resource_monitor_enable_warnings(resource_monitor_build_contract_test)
+add_test(
+    NAME resource_monitor.build_contract.cxx20
+    COMMAND resource_monitor_build_contract_test
+)
+
+function(resource_monitor_add_core_test target source)
+    add_executable(${target} ${source})
+    target_link_libraries(${target} PRIVATE resource_monitor_core)
+    target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /utf-8)
+    endif()
+    resource_monitor_enable_warnings(${target})
+    add_test(NAME resource_monitor.${target} COMMAND ${target})
+endfunction()
+
+resource_monitor_add_core_test(metric_sample_test metric_sample_test.cpp)
+resource_monitor_add_core_test(synthetic_collector_test synthetic_collector_test.cpp)
+resource_monitor_add_core_test(sampling_coordinator_test sampling_coordinator_test.cpp)
+resource_monitor_add_core_test(sampling_coordinator_lifecycle_test sampling_coordinator_lifecycle_test.cpp)
+set_tests_properties(resource_monitor.sampling_coordinator_lifecycle_test PROPERTIES TIMEOUT 30)
+resource_monitor_add_core_test(snapshot_mailbox_test snapshot_mailbox_test.cpp)
+resource_monitor_add_core_test(metric_formatter_test metric_formatter_test.cpp)
+resource_monitor_add_core_test(monitor_display_state_test monitor_display_state_test.cpp)
+resource_monitor_add_core_test(visibility_policy_test visibility_policy_test.cpp)
+
+if(WIN32)
+    add_executable(popup_window_test popup_window_test.cpp)
+    target_link_libraries(popup_window_test PRIVATE ResourceMonitor::Win32Support)
+    target_include_directories(popup_window_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    if(MSVC)
+        target_compile_options(popup_window_test PRIVATE /utf-8)
+    endif()
+    resource_monitor_enable_warnings(popup_window_test)
+    add_test(NAME resource_monitor.popup_window_test COMMAND popup_window_test)
+    set_tests_properties(resource_monitor.popup_window_test PROPERTIES TIMEOUT 30)
+
+    add_executable(tray_icon_test tray_icon_test.cpp)
+    target_link_libraries(tray_icon_test PRIVATE ResourceMonitor::Win32Support)
+    target_include_directories(tray_icon_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    if(MSVC)
+        target_compile_options(tray_icon_test PRIVATE /utf-8)
+    endif()
+    resource_monitor_enable_warnings(tray_icon_test)
+    add_test(NAME resource_monitor.tray_icon_test COMMAND tray_icon_test)
+endif()
