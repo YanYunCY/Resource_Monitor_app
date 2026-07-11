@@ -1,0 +1,42 @@
+# CMake build output
+/build/
+/out/
+/cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+
+# Visual Studio
+.vs/
+*.sln
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+*.suo
+*.user
+*.opensdf
+*.sdf
+*.VC.db
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*~
+
+# Compiled artifacts
+*.obj
+*.o
+*.exe
+*.dll
+*.lib
+*.pdb
+*.ilk
+
+# Accidentally initialized empty nested repository
+/Resource_Monitor_app/
+
+# Superpowers execution scratch
+.superpowers/
