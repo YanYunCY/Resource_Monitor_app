@@ -21,6 +21,36 @@ if(MSVC)
 endif()
 resource_monitor_enable_warnings(resource_monitor_core)
 
+if(WIN32 AND RESOURCE_MONITOR_BUILD_WIN32_APP)
+    add_executable(ResourceMonitor WIN32
+        win32/AppController.cpp
+        win32/WinMain.cpp
+    )
+
+    target_include_directories(ResourceMonitor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_features(ResourceMonitor PRIVATE cxx_std_20)
+    target_compile_definitions(ResourceMonitor PRIVATE
+        UNICODE
+        _UNICODE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+    )
+    if(MSVC)
+        target_compile_options(ResourceMonitor PRIVATE /utf-8)
+    endif()
+    target_link_libraries(ResourceMonitor PRIVATE
+        ResourceMonitor::Core
+        ResourceMonitor::Win32Support
+        d2d1
+        dwrite
+        gdi32
+        ole32
+        shell32
+        user32
+    )
+    resource_monitor_enable_warnings(ResourceMonitor)
+endif()
+
 if(WIN32)
     add_library(resource_monitor_win32_support STATIC
         win32/D2DRenderer.cpp

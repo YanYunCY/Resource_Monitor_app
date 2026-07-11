@@ -30,9 +30,14 @@ void SamplingCoordinator::start(bool foreground)
     foreground_ = foreground;
     wakeRequested_ = false;
     running_ = true;
-    worker_ = std::jthread([this](std::stop_token stopToken) {
-        run(stopToken);
-    });
+    try {
+        worker_ = std::jthread([this](std::stop_token stopToken) {
+            run(stopToken);
+        });
+    } catch (...) {
+        running_ = false;
+        throw;
+    }
 }
 
 void SamplingCoordinator::setForeground(bool foreground)
@@ -67,15 +72,18 @@ bool SamplingCoordinator::running() const
 
 void SamplingCoordinator::run(std::stop_token stopToken)
 {
-    while (!stopToken.stop_requested()) {
-        callback_(collector_->collect());
+    try {
+        while (!stopToken.stop_requested()) {
+            callback_(collector_->collect());
 
-        std::unique_lock lock(mutex_);
-        const auto interval = foreground_ ? intervals_.foreground : intervals_.background;
-        wakeRequested_ = false;
-        condition_.wait_for(lock, interval, [this, stopToken] {
-            return wakeRequested_ || stopToken.stop_requested();
-        });
+            std::unique_lock lock(mutex_);
+            const auto interval = foreground_ ? intervals_.foreground : intervals_.background;
+            wakeRequested_ = false;
+            condition_.wait_for(lock, interval, [this, stopToken] {
+                return wakeRequested_ || stopToken.stop_requested();
+            });
+        }
+    } catch (...) {
     }
 
     std::scoped_lock lock(mutex_);

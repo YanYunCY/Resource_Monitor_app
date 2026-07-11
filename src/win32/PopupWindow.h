@@ -28,6 +28,7 @@ public:
     void showNearWorkArea() noexcept;
     void hide() noexcept;
     void toggle() noexcept;
+    void cancelPendingDeactivateHide() noexcept;
 
     [[nodiscard]] bool visible() const noexcept;
     [[nodiscard]] HWND handle() const noexcept;
