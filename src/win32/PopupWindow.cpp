@@ -11,6 +11,8 @@ constexpr wchar_t kPopupWindowName[] = L"Resource Monitor";
 constexpr int kPanelWidthDip = 360;
 constexpr int kPanelHeightDip = 220;
 constexpr int kPanelMarginDip = 12;
+constexpr UINT_PTR kDeactivateHideTimerId = 1U;
+constexpr UINT kDeactivateHideDelayMilliseconds = 75U;
 
 int scaleDip(int value, UINT dpi) noexcept
 {
@@ -132,6 +134,7 @@ void PopupWindow::showNearWorkArea() noexcept
 
 void PopupWindow::hide() noexcept
 {
+    cancelPendingDeactivateHide();
     if (window_ == nullptr) {
         return;
     }
@@ -143,10 +146,18 @@ void PopupWindow::hide() noexcept
 
 void PopupWindow::toggle() noexcept
 {
+    cancelPendingDeactivateHide();
     if (visible()) {
         hide();
     } else {
         showNearWorkArea();
+    }
+}
+
+void PopupWindow::cancelPendingDeactivateHide() noexcept
+{
+    if (window_ != nullptr) {
+        static_cast<void>(KillTimer(window_, kDeactivateHideTimerId));
     }
 }
 
@@ -259,9 +270,23 @@ LRESULT PopupWindow::handleMessage(
     }
     case WM_ACTIVATE:
         if (LOWORD(wParam) == WA_INACTIVE) {
-            hide();
+            static_cast<void>(SetTimer(
+                window_,
+                kDeactivateHideTimerId,
+                kDeactivateHideDelayMilliseconds,
+                nullptr
+            ));
+        } else {
+            cancelPendingDeactivateHide();
         }
         return 0;
+    case WM_TIMER:
+        if (wParam == kDeactivateHideTimerId) {
+            cancelPendingDeactivateHide();
+            hide();
+            return 0;
+        }
+        return DefWindowProcW(window_, message, wParam, lParam);
     case WM_CLOSE:
         hide();
         return 0;
