@@ -8,6 +8,7 @@ namespace resource_monitor {
 
 enum class MetricKey {
     CpuUsage,
+    MemoryUsage,
     CpuPackageTemperature
 };
 

@@ -49,6 +49,30 @@ int main()
     test::require(MetricFormatter::formatCpuUsage(available(0.42, Unit::Ratio)).statusText.empty(),
                   "available metrics must have no status text");
 
+    const auto availableMemory = MetricSample::available(
+        MetricKey::MemoryUsage,
+        0.625,
+        Unit::Ratio,
+        "test",
+        MetricSample::Timestamp{}
+    );
+    test::require(MetricFormatter::formatMemoryUsage(availableMemory).valueText == L"63%",
+                  "memory ratio must render as percent");
+    test::require(MetricFormatter::formatMemoryUsage(availableMemory).statusText.empty(),
+                  "available memory must have no status text");
+    const auto unavailableMemory = MetricSample::unavailable(
+        MetricKey::MemoryUsage,
+        Unit::Ratio,
+        Availability::TemporarilyUnavailable,
+        "test",
+        MetricSample::Timestamp{}
+    );
+    test::require(MetricFormatter::formatMemoryUsage(unavailableMemory).valueText == L"—",
+                  "unavailable memory must not fabricate zero");
+    test::require(MetricFormatter::formatMemoryUsage(unavailableMemory).statusText
+                      == L"暂时不可用",
+                  "memory failure reason must be preserved");
+
     test::require(MetricFormatter::formatCpuTemperature(available(67.6, Unit::Celsius)).valueText
                       == L"68 °C",
                   "available temperature must render as an integer Celsius value");

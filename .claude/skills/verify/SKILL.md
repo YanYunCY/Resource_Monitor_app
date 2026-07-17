@@ -16,7 +16,7 @@ Use this project recipe after making runtime-affecting changes to the native Win
    - Launch `build/windows-release/src/Release/ResourceMonitor.exe --smoke-test --smoke-token=<hex>`.
    - Find the hidden `ResourceMonitor.HostWindow` for that PID.
    - Send the smoke query/toggle/exit messages from `src/win32/SmokeProtocol.h` with the derived token cookie.
-   - Confirm protocol version `1`, popup visible after toggle, popup hidden after second toggle, wrong-cookie query returns `0`, and process exits `0`.
+   - Confirm protocol version `2`, legal CPU and memory presentations, popup visible after toggle, popup hidden after second toggle, wrong-cookie query returns `0`, and process exits `0`.
 4. Probe invalid smoke arguments:
    ```bash
    build/windows-release/src/Release/ResourceMonitor.exe --smoke-test --smoke-token=not-valid

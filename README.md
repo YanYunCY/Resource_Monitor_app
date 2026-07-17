@@ -8,13 +8,17 @@
 
 - 指标与快照领域模型；
 - 后台采样协调器；
-- 合成采集器，用于生成可重复验证的 CPU 指标；
+- 基于 `GetSystemTimes` 的 Windows CPU 使用率采集器；
+- 基于 `GlobalMemoryStatusEx` 的物理内存使用率采集器；
+- 保留为平台无关测试夹具的合成采集器；
 - 隐藏 Win32 宿主窗口、托盘图标和弹出面板；
 - Direct2D/DirectWrite 绘制路径；
 - CTest 测试套件，包含由 Job Object 兜底清理的跨进程 Win32 smoke protocol；
 - Visual Studio 2022 x64 Debug/Release 预设和可复用的编译器警告配置。
 
-应用当前只使用合成采样：CPU 使用率为演示数据，CPU 温度明确显示为不可用。跨进程 smoke protocol 仅在测试以 `--smoke-test` 和唯一 token 启动时启用，用于验证真实进程中的托盘注册、首个快照、弹窗切换、隐藏按需绘制、重复切换稳定性和正常退出；普通启动不会创建该协议。尚未实现真实硬件、历史、设置或自启。`RESOURCE_MONITOR_BUILD_WIN32_APP` 控制 Windows 应用目标；非 Windows 环境仍可配置和使用平台无关核心。
+应用当前通过 Windows `GetSystemTimes` 采集系统 CPU 使用率，并通过 `GlobalMemoryStatusEx` 采集物理内存使用率。CPU 首次成功读取会显示“正在准备”；后续有效区间显示百分比；API 失败或计数器异常显示“暂时不可用”，并在后续采样中自动重新建立基线。内存读取失败不会影响 CPU 基线，CPU 失败也不会抑制有效内存数据。CPU 温度仍明确显示为不支持，`SyntheticCollector` 仅保留为平台无关的确定性测试夹具。
+
+跨进程 smoke protocol 仅在测试以 `--smoke-test` 和唯一 token 启动时启用，用于验证真实进程中的托盘注册、CPU/内存合法展示状态、弹窗切换、隐藏按需绘制、重复切换稳定性、鉴权拒绝和正常退出；普通启动不会创建该协议。尚未实现其他硬件指标、历史、设置或自启。在超过 64 个逻辑处理器且使用多个处理器组的系统上，当前实现不承诺严格的跨组整机聚合。`RESOURCE_MONITOR_BUILD_WIN32_APP` 控制 Windows 应用目标；非 Windows 环境仍可配置和使用平台无关核心。
 
 ## 技术路线与开发环境
 
@@ -61,4 +65,4 @@ cmake --build --preset windows-debug --target resource_monitor_core
 - CSV 中不可用值留空；
 - 绝不使用 `0` 冒充缺失的温度、电压、频率或使用率。
 
-项目不会为了读取传感器而自行开发或默认安装内核驱动。在真实硬件采集实现并通过验证之前，合成采样不会被描述为真实设备数据。
+项目不会为了读取传感器而自行开发或默认安装内核驱动。Windows CPU 使用率来自系统时间计数器，物理内存使用率来自系统内存状态；尚未实现的其他指标不会由合成数据冒充真实设备数据。

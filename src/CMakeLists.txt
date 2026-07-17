@@ -57,6 +57,8 @@ if(WIN32)
         win32/PopupWindow.cpp
         win32/SmokeProtocol.cpp
         win32/TrayIcon.cpp
+        win32/WindowsCpuCollector.cpp
+        win32/WindowsResourceCollector.cpp
     )
 
     add_library(ResourceMonitor::Win32Support ALIAS resource_monitor_win32_support)

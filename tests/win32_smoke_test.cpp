@@ -239,6 +239,22 @@ std::wstring textOf(const std::array<wchar_t,
     return std::wstring(text.data());
 }
 
+bool isLegalCpuPresentation(const SharedState& state)
+{
+    const std::wstring value = textOf(state.cpuUsageValue);
+    const std::wstring status = textOf(state.cpuUsageStatus);
+    return (value.ends_with(L"%") && status.empty())
+        || (value == L"—" && (status == L"正在准备" || status == L"暂时不可用"));
+}
+
+bool isLegalMemoryPresentation(const SharedState& state)
+{
+    const std::wstring value = textOf(state.memoryUsageValue);
+    const std::wstring status = textOf(state.memoryUsageStatus);
+    return (value.ends_with(L"%") && status.empty())
+        || (value == L"—" && status == L"暂时不可用");
+}
+
 } // namespace
 
 int wmain()
@@ -315,6 +331,12 @@ int wmain()
     test::require(sendSmokeMessage(host, smoke::kQueryMessage, cookie, messageResult)
                       && messageResult == smoke::kProtocolVersion,
                   "smoke host must answer a versioned authenticated query");
+    const std::uint32_t wrongCookie = cookie == (std::numeric_limits<std::uint32_t>::max)()
+        ? cookie - 1U
+        : cookie + 1U;
+    test::require(sendSmokeMessage(host, smoke::kQueryMessage, wrongCookie, messageResult)
+                      && messageResult == 0,
+                  "smoke host must reject a query with the wrong cookie");
 
     MappedState mapped;
     test::require(waitUntil([&] { return mapped.open(mappingName); }, 2s),
@@ -331,8 +353,10 @@ int wmain()
             && state.popupVisible == 0U
             && state.snapshotReady != 0U;
     }, 5s), "application must publish its initialized first snapshot");
-    test::require(textOf(state.cpuUsageValue).ends_with(L"%"),
-                  "first CPU usage must be a formatted percentage");
+    test::require(isLegalCpuPresentation(state),
+                  "CPU usage must be available, warming up, or temporarily unavailable");
+    test::require(isLegalMemoryPresentation(state),
+                  "memory usage must be available or temporarily unavailable");
     test::require(textOf(state.cpuTemperatureValue) == L"—",
                   "unsupported temperature must render as an em dash");
     test::require(textOf(state.cpuTemperatureStatus) == L"不支持",

@@ -14,6 +14,7 @@ struct FormattedMetric final {
 class MetricFormatter final {
 public:
     [[nodiscard]] static FormattedMetric formatCpuUsage(const MetricSample& sample);
+    [[nodiscard]] static FormattedMetric formatMemoryUsage(const MetricSample& sample);
     [[nodiscard]] static FormattedMetric formatCpuTemperature(const MetricSample& sample);
     [[nodiscard]] static std::wstring availabilityText(Availability availability);
 };

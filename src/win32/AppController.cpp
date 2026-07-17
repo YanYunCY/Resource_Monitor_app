@@ -1,7 +1,7 @@
 #include "win32/AppController.h"
 
-#include "core/SyntheticCollector.h"
 #include "win32/Win32Messages.h"
+#include "win32/WindowsResourceCollector.h"
 
 #include <windowsx.h>
 
@@ -110,7 +110,10 @@ bool AppController::initialize(HINSTANCE instance)
     lifecycle_ = Lifecycle::Running;
     publishSmokeState();
     sampling_ = std::make_unique<SamplingCoordinator>(
-        std::make_unique<SyntheticCollector>(),
+        std::make_unique<WindowsResourceCollector>(
+            std::make_unique<GetSystemTimesGateway>(),
+            std::make_unique<GlobalMemoryStatusGateway>()
+        ),
         SamplingIntervals{
             std::chrono::milliseconds(1000),
             std::chrono::milliseconds(5000)
@@ -256,6 +259,8 @@ void AppController::publishSmokeState() noexcept
     smokeState_->paintCount = popup_ ? popup_->paintCount() : 0U;
     smoke::copyMetricText(displayState_.cpuUsage.valueText, smokeState_->cpuUsageValue);
     smoke::copyMetricText(displayState_.cpuUsage.statusText, smokeState_->cpuUsageStatus);
+    smoke::copyMetricText(displayState_.memoryUsage.valueText, smokeState_->memoryUsageValue);
+    smoke::copyMetricText(displayState_.memoryUsage.statusText, smokeState_->memoryUsageStatus);
     smoke::copyMetricText(
         displayState_.cpuTemperature.valueText,
         smokeState_->cpuTemperatureValue

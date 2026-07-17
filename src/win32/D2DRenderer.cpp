@@ -142,29 +142,63 @@ HRESULT D2DRenderer::paint(HWND window, const MonitorDisplayState& state) noexce
     const D2D1_RECT_F titleRect = D2D1::RectF(20.0F, 14.0F, size.width - 20.0F, 44.0F);
     result = drawText(L"资源监视器", titleFormat_.Get(), titleRect, primaryBrush_.Get());
 
+    constexpr FLOAT contentLeft = 12.0F;
+    const FLOAT contentRight = size.width - 12.0F;
+    const FLOAT columnWidth = (contentRight - contentLeft) / 3.0F;
+    const auto drawMetricColumn = [this](
+        std::wstring_view label,
+        const FormattedMetric& metric,
+        FLOAT left,
+        FLOAT right
+    ) noexcept {
+        HRESULT columnResult = drawText(
+            label,
+            statusFormat_.Get(),
+            D2D1::RectF(left, 58.0F, right, 82.0F),
+            secondaryBrush_.Get()
+        );
+        if (SUCCEEDED(columnResult)) {
+            columnResult = drawText(
+                metric.valueText,
+                valueFormat_.Get(),
+                D2D1::RectF(left, 82.0F, right, 126.0F),
+                primaryBrush_.Get()
+            );
+        }
+        if (SUCCEEDED(columnResult) && !metric.statusText.empty()) {
+            columnResult = drawText(
+                metric.statusText,
+                statusFormat_.Get(),
+                D2D1::RectF(left, 126.0F, right, 150.0F),
+                secondaryBrush_.Get()
+            );
+        }
+        return columnResult;
+    };
+
     if (SUCCEEDED(result)) {
-        const D2D1_RECT_F usageLabel = D2D1::RectF(20.0F, 58.0F, size.width / 2.0F, 82.0F);
-        result = drawText(L"CPU 使用率", statusFormat_.Get(), usageLabel, secondaryBrush_.Get());
+        result = drawMetricColumn(
+            L"CPU 使用率",
+            state.cpuUsage,
+            contentLeft,
+            contentLeft + columnWidth
+        );
     }
     if (SUCCEEDED(result)) {
-        const D2D1_RECT_F usageValue = D2D1::RectF(20.0F, 82.0F, size.width / 2.0F, 126.0F);
-        result = drawText(state.cpuUsage.valueText, valueFormat_.Get(), usageValue, primaryBrush_.Get());
-    }
-    if (SUCCEEDED(result) && !state.cpuUsage.statusText.empty()) {
-        const D2D1_RECT_F usageStatus = D2D1::RectF(20.0F, 126.0F, size.width / 2.0F, 150.0F);
-        result = drawText(state.cpuUsage.statusText, statusFormat_.Get(), usageStatus, secondaryBrush_.Get());
-    }
-    if (SUCCEEDED(result)) {
-        const D2D1_RECT_F temperatureLabel = D2D1::RectF(size.width / 2.0F, 58.0F, size.width - 20.0F, 82.0F);
-        result = drawText(L"CPU 温度", statusFormat_.Get(), temperatureLabel, secondaryBrush_.Get());
+        result = drawMetricColumn(
+            L"内存使用率",
+            state.memoryUsage,
+            contentLeft + columnWidth,
+            contentLeft + (2.0F * columnWidth)
+        );
     }
     if (SUCCEEDED(result)) {
-        const D2D1_RECT_F temperatureValue = D2D1::RectF(size.width / 2.0F, 82.0F, size.width - 20.0F, 126.0F);
-        result = drawText(state.cpuTemperature.valueText, valueFormat_.Get(), temperatureValue, primaryBrush_.Get());
-    }
-    if (SUCCEEDED(result) && !state.cpuTemperature.statusText.empty()) {
-        const D2D1_RECT_F temperatureStatus = D2D1::RectF(size.width / 2.0F, 126.0F, size.width - 20.0F, 150.0F);
-        result = drawText(state.cpuTemperature.statusText, statusFormat_.Get(), temperatureStatus, secondaryBrush_.Get());
+        result = drawMetricColumn(
+            L"CPU 温度",
+            state.cpuTemperature,
+            contentLeft + (2.0F * columnWidth),
+            contentRight
+        );
     }
 
     const HRESULT endResult = renderTarget_->EndDraw();

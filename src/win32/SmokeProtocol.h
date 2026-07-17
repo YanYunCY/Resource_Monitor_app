@@ -9,7 +9,7 @@
 
 namespace resource_monitor::win32::smoke {
 
-inline constexpr std::uint32_t kProtocolVersion = 1U;
+inline constexpr std::uint32_t kProtocolVersion = 2U;
 inline constexpr int kInvalidArgumentsExitCode = 2;
 inline constexpr std::size_t kMaximumTokenLength = 32U;
 inline constexpr std::size_t kMetricTextLength = 32U;
@@ -49,6 +49,8 @@ struct SharedState final {
     std::uint64_t paintCount = 0U;
     std::array<wchar_t, kMetricTextLength> cpuUsageValue{};
     std::array<wchar_t, kMetricTextLength> cpuUsageStatus{};
+    std::array<wchar_t, kMetricTextLength> memoryUsageValue{};
+    std::array<wchar_t, kMetricTextLength> memoryUsageStatus{};
     std::array<wchar_t, kMetricTextLength> cpuTemperatureValue{};
     std::array<wchar_t, kMetricTextLength> cpuTemperatureStatus{};
 };

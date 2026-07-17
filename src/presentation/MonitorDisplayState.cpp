@@ -33,6 +33,11 @@ MonitorDisplayState MonitorDisplayState::fromSnapshot(const Snapshot& snapshot)
         ? missingMetric()
         : MetricFormatter::formatCpuUsage(*usage);
 
+    const auto* memory = findMetric(snapshot, MetricKey::MemoryUsage);
+    state.memoryUsage = memory == nullptr
+        ? missingMetric()
+        : MetricFormatter::formatMemoryUsage(*memory);
+
     const auto* temperature = findMetric(snapshot, MetricKey::CpuPackageTemperature);
     state.cpuTemperature = temperature == nullptr
         ? missingMetric()

@@ -54,6 +54,34 @@ if(WIN32)
     resource_monitor_enable_warnings(tray_icon_test)
     add_test(NAME resource_monitor.tray_icon_test COMMAND tray_icon_test)
 
+    add_executable(windows_cpu_collector_test windows_cpu_collector_test.cpp)
+    target_link_libraries(windows_cpu_collector_test PRIVATE ResourceMonitor::Win32Support)
+    target_include_directories(windows_cpu_collector_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    if(MSVC)
+        target_compile_options(windows_cpu_collector_test PRIVATE /utf-8)
+    endif()
+    resource_monitor_enable_warnings(windows_cpu_collector_test)
+    add_test(
+        NAME resource_monitor.windows_cpu_collector_test
+        COMMAND windows_cpu_collector_test
+    )
+
+    add_executable(windows_resource_collector_test windows_resource_collector_test.cpp)
+    target_link_libraries(windows_resource_collector_test PRIVATE ResourceMonitor::Win32Support)
+    target_include_directories(windows_resource_collector_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    if(MSVC)
+        target_compile_options(windows_resource_collector_test PRIVATE /utf-8)
+    endif()
+    resource_monitor_enable_warnings(windows_resource_collector_test)
+    add_test(
+        NAME resource_monitor.windows_resource_collector_test
+        COMMAND windows_resource_collector_test
+    )
+
     if(RESOURCE_MONITOR_BUILD_WIN32_APP)
         add_executable(resource_monitor_win32_smoke_test win32_smoke_test.cpp)
         target_link_libraries(resource_monitor_win32_smoke_test PRIVATE

@@ -20,9 +20,7 @@ const double& availableValue(const MetricSample& sample)
     return *sample.value();
 }
 
-} // namespace
-
-FormattedMetric MetricFormatter::formatCpuUsage(const MetricSample& sample)
+FormattedMetric formatRatio(const MetricSample& sample)
 {
     if (sample.availability() != Availability::Available) {
         return unavailableMetric(sample.availability());
@@ -30,6 +28,18 @@ FormattedMetric MetricFormatter::formatCpuUsage(const MetricSample& sample)
 
     const auto percent = std::lround(availableValue(sample) * 100.0);
     return {std::to_wstring(percent) + L"%", L""};
+}
+
+} // namespace
+
+FormattedMetric MetricFormatter::formatCpuUsage(const MetricSample& sample)
+{
+    return formatRatio(sample);
+}
+
+FormattedMetric MetricFormatter::formatMemoryUsage(const MetricSample& sample)
+{
+    return formatRatio(sample);
 }
 
 FormattedMetric MetricFormatter::formatCpuTemperature(const MetricSample& sample)
