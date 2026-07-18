@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <iterator>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -60,27 +61,40 @@ bool GlobalMemoryStatusGateway::read(MemoryStatus& status) noexcept
 
 WindowsResourceCollector::WindowsResourceCollector(
     std::unique_ptr<ISystemTimesGateway> systemTimesGateway,
-    std::unique_ptr<IMemoryStatusGateway> memoryStatusGateway
+    std::unique_ptr<IMemoryStatusGateway> memoryStatusGateway,
+    std::unique_ptr<IDiskMetricProvider> diskMetricProvider,
+    std::unique_ptr<INetworkMetricProvider> networkMetricProvider
 )
     : cpuCollector_(std::move(systemTimesGateway)),
-      memoryStatusGateway_(std::move(memoryStatusGateway))
+      memoryStatusGateway_(std::move(memoryStatusGateway)),
+      diskMetricProvider_(std::move(diskMetricProvider)),
+      networkMetricProvider_(std::move(networkMetricProvider))
 {
-    if (!memoryStatusGateway_) {
-        throw std::invalid_argument("WindowsResourceCollector requires a memory-status gateway");
+    if (!memoryStatusGateway_ || !diskMetricProvider_ || !networkMetricProvider_) {
+        throw std::invalid_argument("WindowsResourceCollector requires all metric providers");
     }
 }
 
 Snapshot WindowsResourceCollector::collect()
 {
     const Snapshot cpuSnapshot = cpuCollector_.collect();
+    DiskMetricBatch disk = diskMetricProvider_->collect(cpuSnapshot.timestamp());
+    NetworkMetricBatch network = networkMetricProvider_->collect(cpuSnapshot.timestamp());
     std::vector<MetricSample> metrics;
-    metrics.reserve(cpuSnapshot.metrics().size() + 1U);
+    metrics.reserve(9U);
     metrics.insert(
         metrics.end(),
         cpuSnapshot.metrics().begin(),
         cpuSnapshot.metrics().end()
     );
     metrics.push_back(memorySample(*memoryStatusGateway_, cpuSnapshot.timestamp()));
+    metrics.insert(
+        metrics.end(),
+        std::make_move_iterator(disk.samples.begin()),
+        std::make_move_iterator(disk.samples.end())
+    );
+    metrics.push_back(std::move(network.receive));
+    metrics.push_back(std::move(network.send));
     return Snapshot(cpuSnapshot.sequence(), cpuSnapshot.timestamp(), std::move(metrics));
 }
 

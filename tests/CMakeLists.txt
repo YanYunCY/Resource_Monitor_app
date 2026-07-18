@@ -26,13 +26,18 @@ set_tests_properties(resource_monitor.sampling_coordinator_exception_test PROPER
 resource_monitor_add_core_test(sampling_coordinator_lifecycle_test sampling_coordinator_lifecycle_test.cpp)
 set_tests_properties(resource_monitor.sampling_coordinator_lifecycle_test PROPERTIES TIMEOUT 30)
 resource_monitor_add_core_test(snapshot_mailbox_test snapshot_mailbox_test.cpp)
+resource_monitor_add_core_test(sampling_session_state_test sampling_session_state_test.cpp)
 resource_monitor_add_core_test(metric_formatter_test metric_formatter_test.cpp)
 resource_monitor_add_core_test(monitor_display_state_test monitor_display_state_test.cpp)
 resource_monitor_add_core_test(visibility_policy_test visibility_policy_test.cpp)
 
 if(WIN32)
     add_executable(popup_window_test popup_window_test.cpp)
-    target_link_libraries(popup_window_test PRIVATE ResourceMonitor::Win32Support)
+    target_link_libraries(popup_window_test PRIVATE
+        ResourceMonitor::Win32Support
+        ole32
+        windowscodecs
+    )
     target_include_directories(popup_window_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
     )
@@ -80,6 +85,42 @@ if(WIN32)
     add_test(
         NAME resource_monitor.windows_resource_collector_test
         COMMAND windows_resource_collector_test
+    )
+
+    add_executable(windows_disk_metric_provider_test
+        windows_disk_metric_provider_test.cpp
+    )
+    target_link_libraries(windows_disk_metric_provider_test PRIVATE
+        ResourceMonitor::Win32Support
+    )
+    target_include_directories(windows_disk_metric_provider_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    if(MSVC)
+        target_compile_options(windows_disk_metric_provider_test PRIVATE /utf-8)
+    endif()
+    resource_monitor_enable_warnings(windows_disk_metric_provider_test)
+    add_test(
+        NAME resource_monitor.windows_disk_metric_provider_test
+        COMMAND windows_disk_metric_provider_test
+    )
+
+    add_executable(windows_network_metric_provider_test
+        windows_network_metric_provider_test.cpp
+    )
+    target_link_libraries(windows_network_metric_provider_test PRIVATE
+        ResourceMonitor::Win32Support
+    )
+    target_include_directories(windows_network_metric_provider_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    if(MSVC)
+        target_compile_options(windows_network_metric_provider_test PRIVATE /utf-8)
+    endif()
+    resource_monitor_enable_warnings(windows_network_metric_provider_test)
+    add_test(
+        NAME resource_monitor.windows_network_metric_provider_test
+        COMMAND windows_network_metric_provider_test
     )
 
     if(RESOURCE_MONITOR_BUILD_WIN32_APP)

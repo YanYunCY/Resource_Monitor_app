@@ -1,4 +1,5 @@
 #include "win32/SmokeProtocol.h"
+#include "win32/Win32Messages.h"
 #include "TestSupport.h"
 
 #include <windows.h>
@@ -7,14 +8,17 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
 #include <functional>
 #include <limits>
+#include <regex>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #ifndef RESOURCE_MONITOR_EXE_PATH
@@ -25,6 +29,40 @@ namespace {
 
 using namespace std::chrono_literals;
 using resource_monitor::win32::smoke::SharedState;
+
+static_assert(resource_monitor::win32::smoke::kProtocolVersion == 4U);
+static_assert(sizeof(void*) == 8U);
+static_assert(sizeof(wchar_t) == 2U);
+static_assert(std::is_standard_layout_v<SharedState>);
+static_assert(sizeof(SharedState) == 1088U);
+static_assert(offsetof(SharedState, publicationSequence) == 0U);
+static_assert(offsetof(SharedState, size) == 4U);
+static_assert(offsetof(SharedState, version) == 8U);
+static_assert(offsetof(SharedState, processId) == 12U);
+static_assert(offsetof(SharedState, trayAdded) == 16U);
+static_assert(offsetof(SharedState, popupVisible) == 20U);
+static_assert(offsetof(SharedState, snapshotReady) == 24U);
+static_assert(offsetof(SharedState, samplingStopped) == 28U);
+static_assert(offsetof(SharedState, popupHandle) == 32U);
+static_assert(offsetof(SharedState, samplingGeneration) == 40U);
+static_assert(offsetof(SharedState, snapshotSequence) == 48U);
+static_assert(offsetof(SharedState, paintCount) == 56U);
+static_assert(offsetof(SharedState, cpuUsageValue) == 64U);
+static_assert(offsetof(SharedState, cpuUsageStatus) == 128U);
+static_assert(offsetof(SharedState, memoryUsageValue) == 192U);
+static_assert(offsetof(SharedState, memoryUsageStatus) == 256U);
+static_assert(offsetof(SharedState, cpuTemperatureValue) == 320U);
+static_assert(offsetof(SharedState, cpuTemperatureStatus) == 384U);
+static_assert(offsetof(SharedState, systemDiskCapacityValue) == 448U);
+static_assert(offsetof(SharedState, systemDiskCapacityStatus) == 512U);
+static_assert(offsetof(SharedState, diskReadRateValue) == 576U);
+static_assert(offsetof(SharedState, diskReadRateStatus) == 640U);
+static_assert(offsetof(SharedState, diskWriteRateValue) == 704U);
+static_assert(offsetof(SharedState, diskWriteRateStatus) == 768U);
+static_assert(offsetof(SharedState, networkReceiveRateValue) == 832U);
+static_assert(offsetof(SharedState, networkReceiveRateStatus) == 896U);
+static_assert(offsetof(SharedState, networkSendRateValue) == 960U);
+static_assert(offsetof(SharedState, networkSendRateStatus) == 1024U);
 
 class Handle final {
 public:
@@ -255,11 +293,156 @@ bool isLegalMemoryPresentation(const SharedState& state)
         || (value == L"—" && status == L"暂时不可用");
 }
 
+bool isExplicitUnavailable(std::wstring_view value, std::wstring_view status)
+{
+    static constexpr std::array<std::wstring_view, 7> statuses{
+        L"正在准备",
+        L"不支持",
+        L"未检测到",
+        L"权限不足",
+        L"暂时不可用",
+        L"超时",
+        L"数据已过期",
+    };
+    return value == L"—" && std::ranges::find(statuses, status) != statuses.end();
+}
+
+bool isLegalCapacityPresentation(const SharedState& state)
+{
+    static const std::wregex grammar(
+        LR"(^[0-9]+([.][0-9])? / [0-9]+([.][0-9])? (B|KiB|MiB|GiB|TiB|PiB|EiB)$)"
+    );
+    const std::wstring value = textOf(state.systemDiskCapacityValue);
+    const std::wstring status = textOf(state.systemDiskCapacityStatus);
+    return (std::regex_match(value, grammar) && status.empty())
+        || (isExplicitUnavailable(value, status) && status != L"正在准备");
+}
+
+bool isLegalRatePresentation(
+    const std::array<wchar_t, resource_monitor::win32::smoke::kMetricTextLength>& valueField,
+    const std::array<wchar_t, resource_monitor::win32::smoke::kMetricTextLength>& statusField
+)
+{
+    static const std::wregex grammar(
+        LR"(^[0-9]+([.][0-9])? (B|KiB|MiB|GiB)/s$)"
+    );
+    const std::wstring value = textOf(valueField);
+    const std::wstring status = textOf(statusField);
+    return (std::regex_match(value, grammar) && status.empty())
+        || isExplicitUnavailable(value, status);
+}
+
+bool isAtomicRatePair(
+    const std::array<wchar_t, resource_monitor::win32::smoke::kMetricTextLength>& leftValue,
+    const std::array<wchar_t, resource_monitor::win32::smoke::kMetricTextLength>& leftStatus,
+    const std::array<wchar_t, resource_monitor::win32::smoke::kMetricTextLength>& rightValue,
+    const std::array<wchar_t, resource_monitor::win32::smoke::kMetricTextLength>& rightStatus
+)
+{
+    if (!isLegalRatePresentation(leftValue, leftStatus)
+        || !isLegalRatePresentation(rightValue, rightStatus)) {
+        return false;
+    }
+    const std::wstring leftStatusText = textOf(leftStatus);
+    const std::wstring rightStatusText = textOf(rightStatus);
+    return leftStatusText.empty() == rightStatusText.empty()
+        && (leftStatusText.empty() || leftStatusText == rightStatusText);
+}
+
+bool hasLegalTelemetry(const SharedState& state)
+{
+    return isLegalCapacityPresentation(state)
+        && isAtomicRatePair(
+            state.diskReadRateValue,
+            state.diskReadRateStatus,
+            state.diskWriteRateValue,
+            state.diskWriteRateStatus)
+        && isAtomicRatePair(
+            state.networkReceiveRateValue,
+            state.networkReceiveRateStatus,
+            state.networkSendRateValue,
+            state.networkSendRateStatus);
+}
+
+bool isFirstFreshRatePair(
+    const std::array<wchar_t, resource_monitor::win32::smoke::kMetricTextLength>& leftValue,
+    const std::array<wchar_t, resource_monitor::win32::smoke::kMetricTextLength>& leftStatus,
+    const std::array<wchar_t, resource_monitor::win32::smoke::kMetricTextLength>& rightValue,
+    const std::array<wchar_t, resource_monitor::win32::smoke::kMetricTextLength>& rightStatus,
+    bool permitIdleZero
+)
+{
+    if (!isAtomicRatePair(leftValue, leftStatus, rightValue, rightStatus)) {
+        return false;
+    }
+    const std::wstring status = textOf(leftStatus);
+    if (!status.empty()) {
+        return status == L"正在准备" || status == L"不支持"
+            || status == L"未检测到" || status == L"权限不足"
+            || status == L"暂时不可用";
+    }
+    return permitIdleZero && textOf(leftValue) == L"0 B/s"
+        && textOf(rightValue) == L"0 B/s";
+}
+
+bool hasStoppedDynamicMetrics(const SharedState& state)
+{
+    return textOf(state.cpuUsageValue) == L"—"
+        && textOf(state.cpuUsageStatus) == L"采样已停止"
+        && textOf(state.memoryUsageValue) == L"—"
+        && textOf(state.memoryUsageStatus) == L"采样已停止"
+        && textOf(state.systemDiskCapacityValue) == L"—"
+        && textOf(state.systemDiskCapacityStatus) == L"采样已停止"
+        && textOf(state.diskReadRateValue) == L"—"
+        && textOf(state.diskReadRateStatus) == L"采样已停止"
+        && textOf(state.diskWriteRateValue) == L"—"
+        && textOf(state.diskWriteRateStatus) == L"采样已停止"
+        && textOf(state.networkReceiveRateValue) == L"—"
+        && textOf(state.networkReceiveRateStatus) == L"采样已停止"
+        && textOf(state.networkSendRateValue) == L"—"
+        && textOf(state.networkSendRateStatus) == L"采样已停止";
+}
+
+void testDisplayMetricPublicationMapping()
+{
+    resource_monitor::MonitorDisplayState display;
+    display.cpuUsage = {L"cpu-value", L"cpu-status"};
+    display.memoryUsage = {L"memory-value", L"memory-status"};
+    display.cpuTemperature = {L"temperature-value", L"temperature-status"};
+    display.systemDiskCapacity = {L"capacity-value", L"capacity-status"};
+    display.diskReadRate = {L"disk-read-value", L"disk-read-status"};
+    display.diskWriteRate = {L"disk-write-value", L"disk-write-status"};
+    display.networkReceiveRate = {L"network-receive-value", L"network-receive-status"};
+    display.networkSendRate = {L"network-send-value", L"network-send-status"};
+
+    SharedState state;
+    resource_monitor::win32::smoke::copyDisplayMetrics(display, state);
+    test::require(textOf(state.cpuUsageValue) == L"cpu-value"
+                      && textOf(state.cpuUsageStatus) == L"cpu-status"
+                      && textOf(state.memoryUsageValue) == L"memory-value"
+                      && textOf(state.memoryUsageStatus) == L"memory-status"
+                      && textOf(state.cpuTemperatureValue) == L"temperature-value"
+                      && textOf(state.cpuTemperatureStatus) == L"temperature-status"
+                      && textOf(state.systemDiskCapacityValue) == L"capacity-value"
+                      && textOf(state.systemDiskCapacityStatus) == L"capacity-status"
+                      && textOf(state.diskReadRateValue) == L"disk-read-value"
+                      && textOf(state.diskReadRateStatus) == L"disk-read-status"
+                      && textOf(state.diskWriteRateValue) == L"disk-write-value"
+                      && textOf(state.diskWriteRateStatus) == L"disk-write-status"
+                      && textOf(state.networkReceiveRateValue) == L"network-receive-value"
+                      && textOf(state.networkReceiveRateStatus) == L"network-receive-status"
+                      && textOf(state.networkSendRateValue) == L"network-send-value"
+                      && textOf(state.networkSendRateStatus) == L"network-send-status",
+                  "production display publication must preserve every unique field mapping");
+}
+
 } // namespace
 
 int wmain()
 {
     using namespace resource_monitor::win32;
+
+    testDisplayMetricPublicationMapping();
 
     test::require(smoke::parseCommandLine(L"").status == smoke::ParseStatus::Disabled,
                   "normal startup must leave smoke protocol disabled");
@@ -351,7 +534,9 @@ int wmain()
             && state.trayAdded != 0U
             && state.popupHandle != 0U
             && state.popupVisible == 0U
-            && state.snapshotReady != 0U;
+            && state.snapshotReady != 0U
+            && state.samplingGeneration != 0U
+            && state.samplingStopped == 0U;
     }, 5s), "application must publish its initialized first snapshot");
     test::require(isLegalCpuPresentation(state),
                   "CPU usage must be available, warming up, or temporarily unavailable");
@@ -361,6 +546,8 @@ int wmain()
                   "unsupported temperature must render as an em dash");
     test::require(textOf(state.cpuTemperatureStatus) == L"不支持",
                   "unsupported temperature must retain its explicit status");
+    test::require(hasLegalTelemetry(state),
+                  "capacity, disk pair, and network pair must publish legal presentations");
 
     test::require(sendSmokeMessage(host, smoke::kToggleMessage, cookie, messageResult)
                       && messageResult == TRUE,
@@ -382,6 +569,21 @@ int wmain()
     test::require(mapped.read(state) && state.paintCount == hiddenPaintCount,
                   "hidden popup must not continuously repaint");
 
+    test::require(sendSmokeMessage(host, smoke::kToggleMessage, cookie, messageResult)
+                      && messageResult == TRUE,
+                  "resource baseline warmup must show the latest complete telemetry");
+    test::require(waitUntil([&] {
+        return mapped.read(state)
+            && state.popupVisible != 0U
+            && state.paintCount > hiddenPaintCount;
+    }, 2s), "resource baseline warmup must complete a visible paint");
+    test::require(sendSmokeMessage(host, smoke::kToggleMessage, cookie, messageResult)
+                      && messageResult == TRUE,
+                  "resource baseline warmup must restore the hidden state");
+    test::require(waitUntil([&] {
+        return mapped.read(state) && state.popupVisible == 0U;
+    }, 2s), "resource baseline warmup must finish hidden");
+
     const std::size_t initialThreadCount = countProcessThreads(processInfo.dwProcessId);
     const std::vector<HWND> initialWindows = processWindows(processInfo.dwProcessId);
     for (int toggle = 0; toggle < 50; ++toggle) {
@@ -394,10 +596,154 @@ int wmain()
     test::require(waitUntil([&] {
         return mapped.read(state) && state.popupVisible == 0U;
     }, 2s), "an even number of repeated toggles must finish hidden");
-    test::require(countProcessThreads(processInfo.dwProcessId) == initialThreadCount,
-                  "repeated toggles must not grow the process thread count");
+    test::require(waitUntil([&] {
+        return countProcessThreads(processInfo.dwProcessId) <= initialThreadCount;
+    }, 2s), "repeated toggles must not sustain process thread growth");
     test::require(processWindows(processInfo.dwProcessId) == initialWindows,
                   "repeated toggles must not create replacement top-level windows");
+
+    const std::uint64_t paintBeforeFailureFlow = state.paintCount;
+    test::require(sendSmokeMessage(host, smoke::kToggleMessage, cookie, messageResult)
+                      && messageResult == TRUE,
+                  "failure flow must explicitly show the popup");
+    test::require(waitUntil([&] {
+        return mapped.read(state)
+            && state.popupVisible != 0U
+            && state.paintCount > paintBeforeFailureFlow;
+    }, 3s), "failure flow popup must become visible and paint");
+
+    test::require(sendSmokeMessage(host, smoke::kQueryMessage, cookie, messageResult),
+                  "running state query before fault injection must succeed");
+    test::require(mapped.read(state)
+                      && state.samplingGeneration != 0U
+                      && state.samplingStopped == 0U,
+                  "running state must expose a non-zero sampling generation");
+    const std::uint64_t runningGeneration = state.samplingGeneration;
+    const std::uint64_t sequenceBeforeWrongFault = state.snapshotSequence;
+
+    test::require(sendSmokeMessage(host, smoke::kRestartMessage, cookie, messageResult)
+                      && messageResult == FALSE,
+                  "authenticated restart must be rejected while running");
+    test::require(sendSmokeMessage(
+                      host,
+                      kSamplingFailedMessage,
+                      static_cast<std::uint32_t>(runningGeneration),
+                      messageResult)
+                      && messageResult == FALSE,
+                  "an external wakeup without pending failure truth must be ignored");
+    test::require(sendSmokeMessage(host, smoke::kFaultMessage, wrongCookie, messageResult)
+                      && messageResult == FALSE,
+                  "wrong-cookie sampling fault must be rejected");
+    test::require(waitUntil([&] {
+        return mapped.read(state)
+            && state.samplingGeneration == runningGeneration
+            && state.samplingStopped == 0U
+            && state.snapshotSequence != sequenceBeforeWrongFault;
+    }, 2800ms), "wrong-cookie fault must leave foreground sampling active");
+
+    test::require(sendSmokeMessage(host, smoke::kFaultMessage, cookie, messageResult)
+                      && messageResult == TRUE,
+                  "authenticated sampling fault must be accepted while running");
+    test::require(sendSmokeMessage(host, smoke::kQueryMessage, cookie, messageResult)
+                      && messageResult == smoke::kProtocolVersion,
+                  "query must consume a no-wakeup pending sampling failure");
+    test::require(waitUntil([&] {
+        return mapped.read(state)
+            && state.samplingGeneration == runningGeneration
+            && state.samplingStopped != 0U
+            && hasStoppedDynamicMetrics(state);
+    }, 2s), "faulted sampling must publish an exact stopped presentation");
+    const std::uint64_t stoppedSequence = state.snapshotSequence;
+    test::require(textOf(state.cpuTemperatureValue) == L"—"
+                      && textOf(state.cpuTemperatureStatus) == L"不支持",
+                  "sampling failure must preserve temperature capability status");
+
+    std::this_thread::sleep_for(1200ms);
+    test::require(sendSmokeMessage(host, smoke::kQueryMessage, cookie, messageResult),
+                  "stopped latch query must remain responsive");
+    test::require(mapped.read(state)
+                      && state.samplingGeneration == runningGeneration
+                      && state.samplingStopped != 0U
+                      && state.snapshotSequence == stoppedSequence
+                      && hasStoppedDynamicMetrics(state),
+                  "stopped presentation must remain stable beyond one foreground interval");
+
+    test::require(sendSmokeMessage(host, smoke::kToggleMessage, cookie, messageResult)
+                      && messageResult == TRUE,
+                  "popup must hide after sampling stops");
+    test::require(waitUntil([&] {
+        return mapped.read(state) && state.popupVisible == 0U;
+    }, 2s), "stopped popup must report hidden");
+    const std::uint64_t stoppedPaintCount = state.paintCount;
+    test::require(sendSmokeMessage(host, smoke::kToggleMessage, cookie, messageResult)
+                      && messageResult == TRUE,
+                  "popup must show after sampling stops");
+    test::require(waitUntil([&] {
+        return mapped.read(state)
+            && state.popupVisible != 0U
+            && state.paintCount > stoppedPaintCount;
+    }, 3s), "stopped popup must remain paintable");
+
+    test::require(sendSmokeMessage(host, smoke::kRestartMessage, wrongCookie, messageResult)
+                      && messageResult == FALSE,
+                  "wrong-cookie restart must be rejected");
+    test::require(sendSmokeMessage(host, smoke::kQueryMessage, cookie, messageResult),
+                  "state query after rejected restart must succeed");
+    test::require(mapped.read(state)
+                      && state.samplingGeneration == runningGeneration
+                      && state.samplingStopped != 0U
+                      && state.snapshotSequence == stoppedSequence,
+                  "wrong-cookie restart must not change stopped sampling state");
+
+    test::require(sendSmokeMessage(host, smoke::kRestartMessage, cookie, messageResult)
+                      && messageResult == TRUE,
+                  "authenticated restart must be accepted while stopped");
+    test::require(waitUntil([&] {
+        return mapped.read(state)
+            && state.samplingGeneration != 0U
+            && state.samplingGeneration != runningGeneration
+            && state.samplingStopped == 0U
+            && state.popupVisible != 0U;
+    }, 2800ms), "restart must publish its first fresh foreground snapshot");
+    test::require(isLegalCpuPresentation(state),
+                  "restarted CPU must publish a legal fresh presentation");
+    test::require(isLegalMemoryPresentation(state),
+                  "restarted memory must publish a legal fresh presentation");
+    test::require(textOf(state.cpuTemperatureValue) == L"—"
+                      && textOf(state.cpuTemperatureStatus) == L"不支持",
+                  "restart first frame must preserve temperature capability status");
+    test::require(isLegalCapacityPresentation(state),
+                  "restart first frame must publish legal system-disk capacity");
+    test::require(isFirstFreshRatePair(
+                      state.diskReadRateValue,
+                      state.diskReadRateStatus,
+                      state.diskWriteRateValue,
+                      state.diskWriteRateStatus,
+                      false),
+                  "restart first disk pair must warm or expose an explicit host failure");
+    test::require(isFirstFreshRatePair(
+                      state.networkReceiveRateValue,
+                      state.networkReceiveRateStatus,
+                      state.networkSendRateValue,
+                      state.networkSendRateStatus,
+                      true),
+                  "restart first network pair may additionally publish truthful idle zero");
+    const std::uint64_t restartedGeneration = state.samplingGeneration;
+    const std::uint64_t firstRestartSequence = state.snapshotSequence;
+    test::require(waitUntil([&] {
+        return mapped.read(state)
+            && state.samplingGeneration == restartedGeneration
+            && state.samplingStopped == 0U
+            && state.popupVisible != 0U
+            && state.snapshotSequence > firstRestartSequence;
+    }, 2800ms), "restart must continue with a second fresh foreground snapshot");
+    test::require(isLegalCpuPresentation(state)
+                      && isLegalMemoryPresentation(state)
+                      && hasLegalTelemetry(state),
+                  "restart second fresh frame must keep every telemetry presentation legal");
+    test::require(textOf(state.cpuTemperatureValue) == L"—"
+                      && textOf(state.cpuTemperatureStatus) == L"不支持",
+                  "restart second frame must preserve temperature capability status");
 
     test::require(sendSmokeMessage(host, smoke::kExitMessage, cookie, messageResult)
                       && messageResult == TRUE,

@@ -1,6 +1,8 @@
 #include "win32/PopupWindow.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 #include <utility>
 
 namespace resource_monitor::win32 {
@@ -9,7 +11,7 @@ namespace {
 constexpr wchar_t kPopupClassName[] = L"ResourceMonitor.PopupWindow";
 constexpr wchar_t kPopupWindowName[] = L"Resource Monitor";
 constexpr int kPanelWidthDip = 360;
-constexpr int kPanelHeightDip = 220;
+constexpr int kPanelHeightDip = 296;
 constexpr int kPanelMarginDip = 12;
 constexpr UINT_PTR kDeactivateHideTimerId = 1U;
 constexpr UINT kDeactivateHideDelayMilliseconds = 75U;
@@ -20,6 +22,57 @@ int scaleDip(int value, UINT dpi) noexcept
 }
 
 } // namespace
+
+PopupPlacement popupPlacement(const RECT& workArea, UINT dpi) noexcept
+{
+    PopupPlacement placement;
+    const std::int64_t workWidth = static_cast<std::int64_t>(workArea.right)
+        - static_cast<std::int64_t>(workArea.left);
+    const std::int64_t workHeight = static_cast<std::int64_t>(workArea.bottom)
+        - static_cast<std::int64_t>(workArea.top);
+    if (dpi == 0U || dpi > static_cast<UINT>((std::numeric_limits<int>::max)())
+        || workWidth <= 0 || workHeight <= 0) {
+        return placement;
+    }
+
+    const int preferredWidth = scaleDip(kPanelWidthDip, dpi);
+    const int preferredHeight = scaleDip(kPanelHeightDip, dpi);
+    const int scaledMargin = scaleDip(kPanelMarginDip, dpi);
+    if (preferredWidth <= 0 || preferredHeight <= 0 || scaledMargin < 0) {
+        return placement;
+    }
+
+    const std::int64_t actualWidth = (std::min)(
+        static_cast<std::int64_t>(preferredWidth),
+        workWidth
+    );
+    const std::int64_t actualHeight = (std::min)(
+        static_cast<std::int64_t>(preferredHeight),
+        workHeight
+    );
+    const std::int64_t maximumX = static_cast<std::int64_t>(workArea.right)
+        - actualWidth;
+    const std::int64_t maximumY = static_cast<std::int64_t>(workArea.bottom)
+        - actualHeight;
+    const std::int64_t rawX = maximumX - scaledMargin;
+    const std::int64_t rawY = maximumY - scaledMargin;
+
+    placement.x = static_cast<LONG>((std::clamp)(
+        rawX,
+        static_cast<std::int64_t>(workArea.left),
+        maximumX
+    ));
+    placement.y = static_cast<LONG>((std::clamp)(
+        rawY,
+        static_cast<std::int64_t>(workArea.top),
+        maximumY
+    ));
+    placement.pixelWidth = static_cast<UINT>(actualWidth);
+    placement.pixelHeight = static_cast<UINT>(actualHeight);
+    placement.clipsPreferredContent = actualWidth != preferredWidth
+        || actualHeight != preferredHeight;
+    return placement;
+}
 
 bool PopupWindow::ensureWindowClass(HINSTANCE instance) noexcept
 {
@@ -124,7 +177,7 @@ void PopupWindow::showNearWorkArea() noexcept
     if (dpi == 0U) {
         dpi = USER_DEFAULT_SCREEN_DPI;
     }
-    positionInWorkArea(monitorInfo.rcWork, dpi);
+    placeInWorkArea(monitorInfo.rcWork, dpi);
 
     ShowWindow(window_, SW_SHOW);
     if (IsWindowVisible(window_)) {
@@ -279,7 +332,10 @@ LRESULT PopupWindow::handleMessage(
             MONITORINFO monitorInfo{};
             monitorInfo.cbSize = sizeof(monitorInfo);
             if (monitor != nullptr && GetMonitorInfoW(monitor, &monitorInfo)) {
-                positionInWorkArea(monitorInfo.rcWork, dpi == 0U ? USER_DEFAULT_SCREEN_DPI : dpi);
+                placeInWorkArea(
+                    monitorInfo.rcWork,
+                    dpi == 0U ? USER_DEFAULT_SCREEN_DPI : dpi
+                );
             }
         }
         return 0;
@@ -338,36 +394,24 @@ void PopupWindow::setVisibilityState(PanelVisibility visibility) noexcept
     }
 }
 
-void PopupWindow::positionInWorkArea(const RECT& workArea, UINT dpi) noexcept
+void PopupWindow::placeInWorkArea(const RECT& workArea, UINT dpi) noexcept
 {
     if (window_ == nullptr) {
         return;
     }
 
-    const LONG workWidth = workArea.right - workArea.left;
-    const LONG workHeight = workArea.bottom - workArea.top;
-    if (workWidth <= 0 || workHeight <= 0) {
+    const PopupPlacement placement = popupPlacement(workArea, dpi);
+    if (placement.pixelWidth == 0U || placement.pixelHeight == 0U) {
         return;
     }
-
-    const LONG scaledWidth = static_cast<LONG>(scaleDip(kPanelWidthDip, dpi));
-    const LONG scaledHeight = static_cast<LONG>(scaleDip(kPanelHeightDip, dpi));
-    const LONG width = (std::min)(scaledWidth, workWidth);
-    const LONG height = (std::min)(scaledHeight, workHeight);
-    const LONG margin = static_cast<LONG>((std::max)(0, scaleDip(kPanelMarginDip, dpi)));
-
-    const LONG rawX = workArea.right - margin - width;
-    const LONG rawY = workArea.bottom - margin - height;
-    const LONG x = (std::clamp)(rawX, workArea.left, workArea.right - width);
-    const LONG y = (std::clamp)(rawY, workArea.top, workArea.bottom - height);
 
     static_cast<void>(SetWindowPos(
         window_,
         nullptr,
-        static_cast<int>(x),
-        static_cast<int>(y),
-        static_cast<int>(width),
-        static_cast<int>(height),
+        static_cast<int>(placement.x),
+        static_cast<int>(placement.y),
+        static_cast<int>(placement.pixelWidth),
+        static_cast<int>(placement.pixelHeight),
         SWP_NOZORDER | SWP_NOACTIVATE
     ));
 }

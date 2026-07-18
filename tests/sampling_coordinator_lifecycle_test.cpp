@@ -9,6 +9,25 @@
 #include <mutex>
 #include <thread>
 
+namespace resource_monitor {
+
+struct SamplingCoordinatorTestAccess final {
+    static bool waitUntilJoinInProgress(
+        SamplingCoordinator& coordinator,
+        std::chrono::milliseconds timeout
+    )
+    {
+        std::unique_lock lock(coordinator.workerMutex_);
+        return coordinator.workerChanged_.wait_for(
+            lock,
+            timeout,
+            [&coordinator] { return coordinator.joinInProgress_; }
+        );
+    }
+};
+
+} // namespace resource_monitor
+
 int main()
 {
     using namespace std::chrono_literals;
@@ -27,8 +46,10 @@ int main()
     bool callbackEntered = false;
     bool releaseCallback = false;
     std::atomic<std::size_t> callbackCount = 0;
-    std::atomic<bool> stopperStarted = false;
-    std::atomic<bool> stopReturned = false;
+    std::atomic<int> stopReturned = 0;
+    std::atomic<bool> callbackStopRequestReturned = false;
+    std::atomic<bool> callbackStartReturned = false;
+    SamplingCoordinator* coordinatorAddress = nullptr;
 
     SamplingCoordinator coordinator(
         std::make_unique<SyntheticCollector>(),
@@ -40,8 +61,14 @@ int main()
             callbackEntered = true;
             callbackChanged.notify_all();
             callbackChanged.wait(lock, [&] { return releaseCallback; });
+            lock.unlock();
+            coordinatorAddress->requestStop();
+            callbackStopRequestReturned.store(true, std::memory_order_release);
+            coordinatorAddress->start(true);
+            callbackStartReturned.store(true, std::memory_order_release);
         }
     );
+    coordinatorAddress = &coordinator;
 
     coordinator.start(false);
 
@@ -55,33 +82,34 @@ int main()
         test::require(entered, "sampling callback must enter before stop is tested");
     }
 
-    std::thread stopper([&] {
-        stopperStarted.store(true, std::memory_order_release);
+    const auto stopCoordinator = [&] {
         coordinator.stop();
-        stopReturned.store(true, std::memory_order_release);
-    });
+        stopReturned.fetch_add(1, std::memory_order_release);
+    };
+    std::thread firstStopper(stopCoordinator);
+    std::thread secondStopper(stopCoordinator);
 
-    const auto stopperDeadline = std::chrono::steady_clock::now() + 1s;
-    while (!stopperStarted.load(std::memory_order_acquire)
-           && std::chrono::steady_clock::now() < stopperDeadline) {
-        std::this_thread::yield();
-    }
-    test::require(stopperStarted.load(std::memory_order_acquire),
-                  "stopper thread must start before the blocking assertion");
-
-    std::this_thread::sleep_for(20ms);
-    test::require(!stopReturned.load(std::memory_order_acquire),
-                  "stop must wait for an in-flight callback");
+    test::require(
+        SamplingCoordinatorTestAccess::waitUntilJoinInProgress(coordinator, 1s),
+        "a stopper must begin joining before the callback is released"
+    );
+    test::require(stopReturned.load(std::memory_order_acquire) == 0,
+                  "concurrent stops must both wait for an in-flight callback");
 
     {
         std::scoped_lock lock(mutex);
         releaseCallback = true;
     }
     callbackChanged.notify_all();
-    stopper.join();
+    firstStopper.join();
+    secondStopper.join();
 
-    test::require(stopReturned.load(std::memory_order_acquire),
-                  "stop must return after the callback completes");
+    test::require(stopReturned.load(std::memory_order_acquire) == 2,
+                  "both concurrent stops must return after the callback completes");
+    test::require(callbackStopRequestReturned.load(std::memory_order_acquire),
+                  "worker callback must re-enter requestStop without deadlocking join");
+    test::require(callbackStartReturned.load(std::memory_order_acquire),
+                  "worker callback must re-enter start without deadlocking join");
     test::require(!coordinator.running(),
                   "stop must leave the coordinator stopped");
 

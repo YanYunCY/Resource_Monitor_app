@@ -85,7 +85,7 @@ bool TrayIcon::added() const noexcept
     return state_ == RegistrationState::Registered;
 }
 
-HMENU TrayIcon::createContextMenu(bool panelVisible) noexcept
+HMENU TrayIcon::createContextMenu(bool panelVisible, bool samplingStopped) noexcept
 {
     const HMENU menu = CreatePopupMenu();
     if (menu == nullptr) {
@@ -93,8 +93,16 @@ HMENU TrayIcon::createContextMenu(bool panelVisible) noexcept
     }
 
     const wchar_t* toggleText = panelVisible ? L"隐藏" : L"显示";
-    if (AppendMenuW(menu, MF_STRING, kCommandTogglePanel, toggleText) == FALSE
-        || AppendMenuW(menu, MF_STRING, kCommandExit, L"退出") == FALSE) {
+    bool valid = AppendMenuW(menu, MF_STRING, kCommandTogglePanel, toggleText) != FALSE;
+    if (valid && samplingStopped) {
+        valid = AppendMenuW(
+            menu,
+            MF_STRING,
+            kCommandRestartSampling,
+            L"重新采样"
+        ) != FALSE;
+    }
+    if (!valid || AppendMenuW(menu, MF_STRING, kCommandExit, L"退出") == FALSE) {
         static_cast<void>(DestroyMenu(menu));
         return nullptr;
     }

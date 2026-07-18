@@ -154,4 +154,39 @@ void copyMetricText(
     std::copy_n(source.begin(), length, destination.begin());
 }
 
+void copyDisplayMetrics(
+    const MonitorDisplayState& display,
+    SharedState& destination
+) noexcept
+{
+    copyMetricText(display.cpuUsage.valueText, destination.cpuUsageValue);
+    copyMetricText(display.cpuUsage.statusText, destination.cpuUsageStatus);
+    copyMetricText(display.memoryUsage.valueText, destination.memoryUsageValue);
+    copyMetricText(display.memoryUsage.statusText, destination.memoryUsageStatus);
+    copyMetricText(display.cpuTemperature.valueText, destination.cpuTemperatureValue);
+    copyMetricText(display.cpuTemperature.statusText, destination.cpuTemperatureStatus);
+    copyMetricText(
+        display.systemDiskCapacity.valueText,
+        destination.systemDiskCapacityValue
+    );
+    copyMetricText(
+        display.systemDiskCapacity.statusText,
+        destination.systemDiskCapacityStatus
+    );
+    copyMetricText(display.diskReadRate.valueText, destination.diskReadRateValue);
+    copyMetricText(display.diskReadRate.statusText, destination.diskReadRateStatus);
+    copyMetricText(display.diskWriteRate.valueText, destination.diskWriteRateValue);
+    copyMetricText(display.diskWriteRate.statusText, destination.diskWriteRateStatus);
+    copyMetricText(
+        display.networkReceiveRate.valueText,
+        destination.networkReceiveRateValue
+    );
+    copyMetricText(
+        display.networkReceiveRate.statusText,
+        destination.networkReceiveRateStatus
+    );
+    copyMetricText(display.networkSendRate.valueText, destination.networkSendRateValue);
+    copyMetricText(display.networkSendRate.statusText, destination.networkSendRateStatus);
+}
+
 } // namespace resource_monitor::win32::smoke

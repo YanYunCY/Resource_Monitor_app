@@ -72,21 +72,29 @@ std::wstring menuText(HMENU menu, UINT position)
     return std::wstring(buffer, static_cast<std::size_t>(length));
 }
 
-void requireMenu(bool panelVisible, const wchar_t* expectedToggleText)
+void requireMenu(bool panelVisible, bool samplingStopped, const wchar_t* expectedToggleText)
 {
     using namespace resource_monitor::win32;
 
-    const HMENU menu = TrayIcon::createContextMenu(panelVisible);
+    const HMENU menu = TrayIcon::createContextMenu(panelVisible, samplingStopped);
     test::require(menu != nullptr, "context menu creation must succeed");
-    test::require(GetMenuItemCount(menu) == 2,
-                  "context menu must contain toggle then exit");
+    const int expectedCount = samplingStopped ? 3 : 2;
+    test::require(GetMenuItemCount(menu) == expectedCount,
+                  "context menu item count must match sampling state");
     test::require(GetMenuItemID(menu, 0) == kCommandTogglePanel,
                   "first menu item must be the toggle command");
     test::require(menuText(menu, 0) == expectedToggleText,
                   "toggle menu text must reflect panel visibility");
-    test::require(GetMenuItemID(menu, 1) == kCommandExit,
-                  "second menu item must be the exit command");
-    test::require(menuText(menu, 1) == L"退出",
+    if (samplingStopped) {
+        test::require(GetMenuItemID(menu, 1) == kCommandRestartSampling,
+                      "stopped menu must expose the restart command");
+        test::require(menuText(menu, 1) == L"重新采样",
+                      "restart command must use explicit recovery text");
+    }
+    const UINT exitPosition = samplingStopped ? 2U : 1U;
+    test::require(GetMenuItemID(menu, exitPosition) == kCommandExit,
+                  "last menu item must be the exit command");
+    test::require(menuText(menu, exitPosition) == L"退出",
                   "exit menu item must use the required text");
     test::require(DestroyMenu(menu) != FALSE,
                   "test must destroy the created context menu");
@@ -259,8 +267,10 @@ int main()
                       "destructor must remove an added icon exactly once");
     }
 
-    requireMenu(false, L"显示");
-    requireMenu(true, L"隐藏");
+    requireMenu(false, false, L"显示");
+    requireMenu(true, false, L"隐藏");
+    requireMenu(false, true, L"显示");
+    requireMenu(true, true, L"隐藏");
 
     return EXIT_SUCCESS;
 }

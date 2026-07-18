@@ -1,11 +1,18 @@
 #include "win32/WindowsResourceCollector.h"
+#include "win32/WindowsDiskMetricProvider.h"
+#include "win32/WindowsNetworkMetricProvider.h"
 #include "TestSupport.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <new>
 #include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -68,6 +75,140 @@ private:
     std::size_t next_ = 0;
 };
 
+struct DiskProviderResult final {
+    Availability capacityAvailability = Availability::Available;
+    Availability rateAvailability = Availability::Available;
+    double usedBytes = 600.0;
+    double totalBytes = 1000.0;
+    double readRate = 10.0;
+    double writeRate = 20.0;
+};
+
+struct NetworkProviderResult final {
+    Availability availability = Availability::Available;
+    double receiveRate = 30.0;
+    double sendRate = 40.0;
+};
+
+NativeMetricCategory nativeCategory(Availability availability)
+{
+    switch (availability) {
+    case Availability::Available:
+        return NativeMetricCategory::Success;
+    case Availability::WarmingUp:
+        return NativeMetricCategory::WarmingUp;
+    case Availability::NotPresent:
+        return NativeMetricCategory::NotPresent;
+    case Availability::NotSupported:
+        return NativeMetricCategory::NotSupported;
+    case Availability::PermissionDenied:
+        return NativeMetricCategory::PermissionDenied;
+    default:
+        return NativeMetricCategory::TemporaryFailure;
+    }
+}
+
+MetricSample scriptedMetric(
+    MetricKey key,
+    Unit unit,
+    std::string source,
+    Snapshot::Timestamp timestamp,
+    Availability availability,
+    double value
+)
+{
+    if (availability == Availability::Available) {
+        return MetricSample::available(key, value, unit, std::move(source), timestamp);
+    }
+    return MetricSample::unavailable(
+        key, unit, availability, std::move(source), timestamp);
+}
+
+class ScriptedDiskMetricProvider final : public IDiskMetricProvider {
+public:
+    explicit ScriptedDiskMetricProvider(std::vector<DiskProviderResult> results)
+        : results_(std::move(results))
+    {
+    }
+
+    DiskMetricBatch collect(Snapshot::Timestamp timestamp) override
+    {
+        test::require(!results_.empty(), "disk provider script must not be empty");
+        timestamps.push_back(timestamp);
+        const auto& result = results_[std::min(next_, results_.size() - 1u)];
+        ++next_;
+        return {{
+            scriptedMetric(MetricKey::DiskUsedBytes, Unit::Bytes,
+                           "windows.get_disk_free_space_ex", timestamp,
+                           result.capacityAvailability, result.usedBytes),
+            scriptedMetric(MetricKey::DiskTotalBytes, Unit::Bytes,
+                           "windows.get_disk_free_space_ex", timestamp,
+                           result.capacityAvailability, result.totalBytes),
+            scriptedMetric(MetricKey::DiskReadBytesPerSecond, Unit::BytesPerSecond,
+                           "windows.pdh.logical_disk", timestamp,
+                           result.rateAvailability, result.readRate),
+            scriptedMetric(MetricKey::DiskWriteBytesPerSecond, Unit::BytesPerSecond,
+                           "windows.pdh.logical_disk", timestamp,
+                           result.rateAvailability, result.writeRate),
+        },
+        {nativeCategory(result.capacityAvailability), 101u},
+        {nativeCategory(result.rateAvailability), 102u}};
+    }
+
+    std::vector<Snapshot::Timestamp> timestamps;
+
+private:
+    std::vector<DiskProviderResult> results_;
+    std::size_t next_ = 0;
+};
+
+class ScriptedNetworkMetricProvider final : public INetworkMetricProvider {
+public:
+    explicit ScriptedNetworkMetricProvider(std::vector<NetworkProviderResult> results)
+        : results_(std::move(results))
+    {
+    }
+
+    NetworkMetricBatch collect(Snapshot::Timestamp timestamp) override
+    {
+        test::require(!results_.empty(), "network provider script must not be empty");
+        timestamps.push_back(timestamp);
+        const auto& result = results_[std::min(next_, results_.size() - 1u)];
+        ++next_;
+        return {
+            scriptedMetric(MetricKey::NetworkReceiveBytesPerSecond,
+                           Unit::BytesPerSecond, "windows.get_if_table2", timestamp,
+                           result.availability, result.receiveRate),
+            scriptedMetric(MetricKey::NetworkSendBytesPerSecond,
+                           Unit::BytesPerSecond, "windows.get_if_table2", timestamp,
+                           result.availability, result.sendRate),
+            {nativeCategory(result.availability), 201u},
+        };
+    }
+
+    std::vector<Snapshot::Timestamp> timestamps;
+
+private:
+    std::vector<NetworkProviderResult> results_;
+    std::size_t next_ = 0;
+};
+
+class ThrowingDiskMetricProvider final : public IDiskMetricProvider {
+public:
+    DiskMetricBatch collect(Snapshot::Timestamp) override
+    {
+        throw std::bad_alloc{};
+    }
+};
+
+class ThrowingNetworkMetricProvider final : public INetworkMetricProvider {
+public:
+    NetworkMetricBatch collect(Snapshot::Timestamp) override
+    {
+        throw std::runtime_error("network provider failure");
+    }
+};
+
 const MetricSample& metric(const Snapshot& snapshot, MetricKey key)
 {
     const auto found = std::ranges::find_if(snapshot.metrics(), [key](const MetricSample& sample) {
@@ -79,12 +220,16 @@ const MetricSample& metric(const Snapshot& snapshot, MetricKey key)
 
 WindowsResourceCollector collectorFor(
     std::vector<CpuReadResult> cpuResults,
-    std::vector<MemoryReadResult> memoryResults
+    std::vector<MemoryReadResult> memoryResults,
+    std::vector<DiskProviderResult> diskResults = {{}},
+    std::vector<NetworkProviderResult> networkResults = {{}}
 )
 {
     return WindowsResourceCollector(
         std::make_unique<ScriptedSystemTimesGateway>(std::move(cpuResults)),
-        std::make_unique<ScriptedMemoryStatusGateway>(std::move(memoryResults))
+        std::make_unique<ScriptedMemoryStatusGateway>(std::move(memoryResults)),
+        std::make_unique<ScriptedDiskMetricProvider>(std::move(diskResults)),
+        std::make_unique<ScriptedNetworkMetricProvider>(std::move(networkResults))
     );
 }
 
@@ -114,6 +259,317 @@ void requireMemory(
     if (expected) {
         requireNear(*memory.value(), *expected);
     }
+}
+
+void requireAvailability(
+    const Snapshot& snapshot,
+    MetricKey key,
+    Availability availability,
+    std::optional<double> expected = std::nullopt
+)
+{
+    const auto& sample = metric(snapshot, key);
+    test::require(sample.availability() == availability,
+                  "source group must retain its scripted availability");
+    test::require(sample.value().has_value() == expected.has_value(),
+                  "scripted availability must retain value presence");
+    if (expected) {
+        test::require(*sample.value() == *expected,
+                      "scripted available value must survive composition");
+    }
+}
+
+void testNineMetricCompositionContract()
+{
+    auto disk = std::make_unique<ScriptedDiskMetricProvider>(
+        std::vector<DiskProviderResult>{{}});
+    auto network = std::make_unique<ScriptedNetworkMetricProvider>(
+        std::vector<NetworkProviderResult>{{}});
+    auto* diskView = disk.get();
+    auto* networkView = network.get();
+    WindowsResourceCollector collector(
+        std::make_unique<ScriptedSystemTimesGateway>(
+            std::vector<CpuReadResult>{{true, {100, 200, 300}}}),
+        std::make_unique<ScriptedMemoryStatusGateway>(
+            std::vector<MemoryReadResult>{{true, {1000, 250}}}),
+        std::move(disk),
+        std::move(network)
+    );
+
+    const auto snapshot = collector.collect();
+    test::require(snapshot.sequence() == 0u,
+                  "composed snapshot sequence must remain CPU-owned");
+    test::require(snapshot.metrics().size() == 9u,
+                  "resource collector must publish exactly nine metrics");
+    test::require(diskView->timestamps == std::vector{snapshot.timestamp()}
+                      && networkView->timestamps == std::vector{snapshot.timestamp()},
+                  "disk and network providers must receive the CPU snapshot timestamp");
+
+    struct MetricContract final {
+        MetricKey key;
+        Unit unit;
+        std::string_view source;
+    };
+    const std::array contracts{
+        MetricContract{MetricKey::CpuUsage, Unit::Ratio, "windows.get_system_times"},
+        MetricContract{MetricKey::CpuPackageTemperature, Unit::Celsius, "windows"},
+        MetricContract{MetricKey::MemoryUsage, Unit::Ratio,
+                       "windows.global_memory_status_ex"},
+        MetricContract{MetricKey::DiskUsedBytes, Unit::Bytes,
+                       "windows.get_disk_free_space_ex"},
+        MetricContract{MetricKey::DiskTotalBytes, Unit::Bytes,
+                       "windows.get_disk_free_space_ex"},
+        MetricContract{MetricKey::DiskReadBytesPerSecond, Unit::BytesPerSecond,
+                       "windows.pdh.logical_disk"},
+        MetricContract{MetricKey::DiskWriteBytesPerSecond, Unit::BytesPerSecond,
+                       "windows.pdh.logical_disk"},
+        MetricContract{MetricKey::NetworkReceiveBytesPerSecond, Unit::BytesPerSecond,
+                       "windows.get_if_table2"},
+        MetricContract{MetricKey::NetworkSendBytesPerSecond, Unit::BytesPerSecond,
+                       "windows.get_if_table2"},
+    };
+    for (std::size_t index = 0; index < contracts.size(); ++index) {
+        const auto& sample = snapshot.metrics()[index];
+        const auto& contract = contracts[index];
+        test::require(sample.key() == contract.key && sample.unit() == contract.unit
+                          && sample.source() == contract.source,
+                      "metric order, key, unit, and source must remain stable");
+        test::require(sample.timestamp() == snapshot.timestamp(),
+                      "all nine metrics must use the CPU snapshot timestamp");
+    }
+}
+
+void testFiveSourceGroupsRemainIndependent()
+{
+    auto collector = collectorFor(
+        {
+            {true, {100, 200, 300}}, {true, {130, 250, 350}},
+            {true, {170, 310, 390}}, {true, {200, 350, 450}},
+            {true, {230, 390, 510}},
+        },
+        {
+            {true, {1000, 250}}, {false, {}},
+            {true, {1000, 250}}, {true, {1000, 250}},
+            {true, {1000, 250}},
+        },
+        {
+            {Availability::Available, Availability::WarmingUp},
+            {Availability::Available, Availability::Available},
+            {Availability::PermissionDenied, Availability::Available},
+            {Availability::Available, Availability::NotSupported},
+            {Availability::Available, Availability::Available},
+        },
+        {
+            {Availability::WarmingUp}, {Availability::Available},
+            {Availability::Available}, {Availability::Available},
+            {Availability::PermissionDenied},
+        }
+    );
+
+    const auto first = collector.collect();
+    requireAvailability(first, MetricKey::CpuUsage, Availability::WarmingUp);
+    requireMemory(first, Availability::Available, 0.75);
+    requireAvailability(first, MetricKey::DiskUsedBytes,
+                        Availability::Available, 600.0);
+    requireAvailability(first, MetricKey::DiskTotalBytes,
+                        Availability::Available, 1000.0);
+    requireAvailability(first, MetricKey::DiskReadBytesPerSecond,
+                        Availability::WarmingUp);
+    requireAvailability(first, MetricKey::DiskWriteBytesPerSecond,
+                        Availability::WarmingUp);
+    requireAvailability(first, MetricKey::NetworkReceiveBytesPerSecond,
+                        Availability::WarmingUp);
+    requireAvailability(first, MetricKey::NetworkSendBytesPerSecond,
+                        Availability::WarmingUp);
+
+    const auto memoryFailure = collector.collect();
+    requireAvailability(memoryFailure, MetricKey::CpuUsage,
+                        Availability::Available, 0.7);
+    requireMemory(memoryFailure, Availability::TemporarilyUnavailable);
+    requireAvailability(memoryFailure, MetricKey::DiskUsedBytes,
+                        Availability::Available, 600.0);
+    requireAvailability(memoryFailure, MetricKey::DiskReadBytesPerSecond,
+                        Availability::Available, 10.0);
+    requireAvailability(memoryFailure, MetricKey::DiskWriteBytesPerSecond,
+                        Availability::Available, 20.0);
+    requireAvailability(memoryFailure, MetricKey::NetworkReceiveBytesPerSecond,
+                        Availability::Available, 30.0);
+    requireAvailability(memoryFailure, MetricKey::NetworkSendBytesPerSecond,
+                        Availability::Available, 40.0);
+
+    const auto capacityFailure = collector.collect();
+    requireAvailability(capacityFailure, MetricKey::CpuUsage,
+                        Availability::Available, 0.6);
+    requireMemory(capacityFailure, Availability::Available, 0.75);
+    requireAvailability(capacityFailure, MetricKey::DiskUsedBytes,
+                        Availability::PermissionDenied);
+    requireAvailability(capacityFailure, MetricKey::DiskTotalBytes,
+                        Availability::PermissionDenied);
+    requireAvailability(capacityFailure, MetricKey::DiskReadBytesPerSecond,
+                        Availability::Available, 10.0);
+    requireAvailability(capacityFailure, MetricKey::DiskWriteBytesPerSecond,
+                        Availability::Available, 20.0);
+    requireAvailability(capacityFailure, MetricKey::NetworkReceiveBytesPerSecond,
+                        Availability::Available, 30.0);
+    requireAvailability(capacityFailure, MetricKey::NetworkSendBytesPerSecond,
+                        Availability::Available, 40.0);
+
+    const auto diskPairFailure = collector.collect();
+    requireAvailability(diskPairFailure, MetricKey::CpuUsage,
+                        Availability::Available, 0.7);
+    requireMemory(diskPairFailure, Availability::Available, 0.75);
+    requireAvailability(diskPairFailure, MetricKey::DiskUsedBytes,
+                        Availability::Available, 600.0);
+    requireAvailability(diskPairFailure, MetricKey::DiskTotalBytes,
+                        Availability::Available, 1000.0);
+    requireAvailability(diskPairFailure, MetricKey::DiskReadBytesPerSecond,
+                        Availability::NotSupported);
+    requireAvailability(diskPairFailure, MetricKey::DiskWriteBytesPerSecond,
+                        Availability::NotSupported);
+    requireAvailability(diskPairFailure, MetricKey::NetworkReceiveBytesPerSecond,
+                        Availability::Available, 30.0);
+    requireAvailability(diskPairFailure, MetricKey::NetworkSendBytesPerSecond,
+                        Availability::Available, 40.0);
+
+    const auto networkPairFailure = collector.collect();
+    requireAvailability(networkPairFailure, MetricKey::CpuUsage,
+                        Availability::Available, 0.7);
+    requireMemory(networkPairFailure, Availability::Available, 0.75);
+    requireAvailability(networkPairFailure, MetricKey::DiskUsedBytes,
+                        Availability::Available, 600.0);
+    requireAvailability(networkPairFailure, MetricKey::DiskTotalBytes,
+                        Availability::Available, 1000.0);
+    requireAvailability(networkPairFailure, MetricKey::DiskReadBytesPerSecond,
+                        Availability::Available, 10.0);
+    requireAvailability(networkPairFailure, MetricKey::DiskWriteBytesPerSecond,
+                        Availability::Available, 20.0);
+    requireAvailability(networkPairFailure, MetricKey::NetworkReceiveBytesPerSecond,
+                        Availability::PermissionDenied);
+    requireAvailability(networkPairFailure, MetricKey::NetworkSendBytesPerSecond,
+                        Availability::PermissionDenied);
+}
+
+void testNullDependenciesAreRejected()
+{
+    const auto rejects = [](
+        std::unique_ptr<ISystemTimesGateway> cpu,
+        std::unique_ptr<IMemoryStatusGateway> memory,
+        std::unique_ptr<IDiskMetricProvider> disk,
+        std::unique_ptr<INetworkMetricProvider> network
+    ) {
+        try {
+            WindowsResourceCollector collector(
+                std::move(cpu), std::move(memory), std::move(disk), std::move(network));
+        } catch (const std::invalid_argument&) {
+            return true;
+        }
+        return false;
+    };
+    const auto cpu = [] {
+        return std::make_unique<ScriptedSystemTimesGateway>(
+            std::vector<CpuReadResult>{{true, {100, 200, 300}}});
+    };
+    const auto memory = [] {
+        return std::make_unique<ScriptedMemoryStatusGateway>(
+            std::vector<MemoryReadResult>{{true, {100, 50}}});
+    };
+    const auto disk = [] {
+        return std::make_unique<ScriptedDiskMetricProvider>(
+            std::vector<DiskProviderResult>{{}});
+    };
+    const auto network = [] {
+        return std::make_unique<ScriptedNetworkMetricProvider>(
+            std::vector<NetworkProviderResult>{{}});
+    };
+
+    test::require(rejects(nullptr, memory(), disk(), network()),
+                  "resource collector must reject a null CPU gateway");
+    test::require(rejects(cpu(), nullptr, disk(), network()),
+                  "resource collector must reject a null memory gateway");
+    test::require(rejects(cpu(), memory(), nullptr, network()),
+                  "resource collector must reject a null disk provider");
+    test::require(rejects(cpu(), memory(), disk(), nullptr),
+                  "resource collector must reject a null network provider");
+}
+
+void testProviderProgrammingFailuresEscapeWithoutPartialSnapshot()
+{
+    auto network = std::make_unique<ScriptedNetworkMetricProvider>(
+        std::vector<NetworkProviderResult>{{}});
+    auto* networkView = network.get();
+    WindowsResourceCollector diskThrows(
+        std::make_unique<ScriptedSystemTimesGateway>(
+            std::vector<CpuReadResult>{{true, {100, 200, 300}}}),
+        std::make_unique<ScriptedMemoryStatusGateway>(
+            std::vector<MemoryReadResult>{{true, {100, 50}}}),
+        std::make_unique<ThrowingDiskMetricProvider>(),
+        std::move(network)
+    );
+    bool sawAllocationFailure = false;
+    try {
+        (void)diskThrows.collect();
+    } catch (const std::bad_alloc&) {
+        sawAllocationFailure = true;
+    }
+    test::require(sawAllocationFailure && networkView->timestamps.empty(),
+                  "disk allocation failure must escape before a partial Snapshot");
+
+    auto disk = std::make_unique<ScriptedDiskMetricProvider>(
+        std::vector<DiskProviderResult>{{}});
+    auto* diskView = disk.get();
+    WindowsResourceCollector networkThrows(
+        std::make_unique<ScriptedSystemTimesGateway>(
+            std::vector<CpuReadResult>{{true, {100, 200, 300}}}),
+        std::make_unique<ScriptedMemoryStatusGateway>(
+            std::vector<MemoryReadResult>{{true, {100, 50}}}),
+        std::move(disk),
+        std::make_unique<ThrowingNetworkMetricProvider>()
+    );
+    bool sawNetworkFailure = false;
+    try {
+        (void)networkThrows.collect();
+    } catch (const std::runtime_error& error) {
+        sawNetworkFailure = std::string_view(error.what()) == "network provider failure";
+    }
+    test::require(sawNetworkFailure && diskView->timestamps.size() == 1u,
+                  "network programming failure must escape without returning a Snapshot");
+}
+
+void testFreshCollectorResetsSequenceAndProviderScripts()
+{
+    const auto makeCollector = [] {
+        return collectorFor(
+            {{true, {100, 200, 300}}, {true, {130, 250, 350}}},
+            {{true, {100, 50}}, {true, {100, 50}}},
+            {
+                {Availability::Available, Availability::WarmingUp},
+                {Availability::Available, Availability::Available},
+            },
+            {{Availability::WarmingUp}, {Availability::Available}}
+        );
+    };
+
+    auto firstCollector = makeCollector();
+    const auto firstWarm = firstCollector.collect();
+    const auto firstAvailable = firstCollector.collect();
+    test::require(firstWarm.sequence() == 0u && firstAvailable.sequence() == 1u,
+                  "first collector must own a zero-based sequence");
+    requireAvailability(firstWarm, MetricKey::DiskReadBytesPerSecond,
+                        Availability::WarmingUp);
+    requireAvailability(firstAvailable, MetricKey::DiskReadBytesPerSecond,
+                        Availability::Available, 10.0);
+    requireAvailability(firstAvailable, MetricKey::NetworkReceiveBytesPerSecond,
+                        Availability::Available, 30.0);
+
+    auto freshCollector = makeCollector();
+    const auto freshWarm = freshCollector.collect();
+    test::require(freshWarm.sequence() == 0u,
+                  "fresh collector must reset the CPU-owned snapshot sequence");
+    requireAvailability(freshWarm, MetricKey::CpuUsage, Availability::WarmingUp);
+    requireAvailability(freshWarm, MetricKey::DiskReadBytesPerSecond,
+                        Availability::WarmingUp);
+    requireAvailability(freshWarm, MetricKey::NetworkReceiveBytesPerSecond,
+                        Availability::WarmingUp);
 }
 
 void testMemoryRatiosAndSnapshotContract()
@@ -197,6 +653,12 @@ void testCpuFailureDoesNotSuppressMemory()
         test::require(metric(snapshot, MetricKey::CpuUsage).availability() == cpuStates[attempt],
                       "CPU state must retain its independent failure recovery");
         requireMemory(snapshot, Availability::Available, 0.25 * (attempt + 1));
+        requireAvailability(snapshot, MetricKey::DiskUsedBytes,
+                            Availability::Available, 600.0);
+        requireAvailability(snapshot, MetricKey::DiskReadBytesPerSecond,
+                            Availability::Available, 10.0);
+        requireAvailability(snapshot, MetricKey::NetworkReceiveBytesPerSecond,
+                            Availability::Available, 30.0);
     }
 }
 
@@ -204,6 +666,11 @@ void testCpuFailureDoesNotSuppressMemory()
 
 int main()
 {
+    testNineMetricCompositionContract();
+    testFiveSourceGroupsRemainIndependent();
+    testFreshCollectorResetsSequenceAndProviderScripts();
+    testNullDependenciesAreRejected();
+    testProviderProgrammingFailuresEscapeWithoutPartialSnapshot();
     testMemoryRatiosAndSnapshotContract();
     testMemoryFailuresDoNotDisturbCpu();
     testCpuFailureDoesNotSuppressMemory();

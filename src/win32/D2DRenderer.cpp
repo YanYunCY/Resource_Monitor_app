@@ -2,16 +2,29 @@
 
 #include <d2d1helper.h>
 
+#include <array>
 #include <limits>
+#include <utility>
 
 namespace resource_monitor::win32 {
 namespace {
 
+const D2D1_COLOR_F kBackgroundColor = D2D1::ColorF(0x111827);
+const D2D1_COLOR_F kPrimaryColor = D2D1::ColorF(0xF9FAFB);
+const D2D1_COLOR_F kSecondaryColor = D2D1::ColorF(0x9CA3AF);
+const D2D1_COLOR_F kSeparatorColor = D2D1::ColorF(0x374151);
+
 HRESULT configureFormat(IDWriteTextFormat* format) noexcept
 {
+    if (format == nullptr) {
+        return E_INVALIDARG;
+    }
     HRESULT result = format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     if (SUCCEEDED(result)) {
         result = format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    }
+    if (SUCCEEDED(result)) {
+        result = format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     }
     return result;
 }
@@ -24,6 +37,75 @@ HRESULT win32Failure() noexcept
 
 } // namespace
 
+PopupLayout popupLayout() noexcept
+{
+    return PopupLayout{
+        D2D1::RectF(0.0F, 0.0F, 360.0F, 296.0F),
+        D2D1::RectF(12.0F, 4.0F, 348.0F, 28.0F),
+        std::array<PopupMetricLayout, 8>{
+            PopupMetricLayout{
+                D2D1::RectF(12.0F, 32.0F, 120.0F, 50.0F),
+                D2D1::RectF(12.0F, 50.0F, 120.0F, 90.0F),
+                D2D1::RectF(12.0F, 90.0F, 120.0F, 108.0F)},
+            PopupMetricLayout{
+                D2D1::RectF(126.0F, 32.0F, 234.0F, 50.0F),
+                D2D1::RectF(126.0F, 50.0F, 234.0F, 90.0F),
+                D2D1::RectF(126.0F, 90.0F, 234.0F, 108.0F)},
+            PopupMetricLayout{
+                D2D1::RectF(240.0F, 32.0F, 348.0F, 50.0F),
+                D2D1::RectF(240.0F, 50.0F, 348.0F, 90.0F),
+                D2D1::RectF(240.0F, 90.0F, 348.0F, 108.0F)},
+            PopupMetricLayout{
+                D2D1::RectF(12.0F, 116.0F, 132.0F, 160.0F),
+                D2D1::RectF(132.0F, 116.0F, 348.0F, 142.0F),
+                D2D1::RectF(132.0F, 142.0F, 348.0F, 160.0F)},
+            PopupMetricLayout{
+                D2D1::RectF(12.0F, 162.0F, 174.0F, 180.0F),
+                D2D1::RectF(12.0F, 180.0F, 174.0F, 206.0F),
+                D2D1::RectF(12.0F, 206.0F, 174.0F, 224.0F)},
+            PopupMetricLayout{
+                D2D1::RectF(186.0F, 162.0F, 348.0F, 180.0F),
+                D2D1::RectF(186.0F, 180.0F, 348.0F, 206.0F),
+                D2D1::RectF(186.0F, 206.0F, 348.0F, 224.0F)},
+            PopupMetricLayout{
+                D2D1::RectF(12.0F, 232.0F, 174.0F, 250.0F),
+                D2D1::RectF(12.0F, 250.0F, 174.0F, 276.0F),
+                D2D1::RectF(12.0F, 276.0F, 174.0F, 294.0F)},
+            PopupMetricLayout{
+                D2D1::RectF(186.0F, 232.0F, 348.0F, 250.0F),
+                D2D1::RectF(186.0F, 250.0F, 348.0F, 276.0F),
+                D2D1::RectF(186.0F, 276.0F, 348.0F, 294.0F)},
+        },
+        std::array<D2D1_RECT_F, 2>{
+            D2D1::RectF(12.0F, 112.0F, 348.0F, 113.0F),
+            D2D1::RectF(12.0F, 228.0F, 348.0F, 229.0F),
+        },
+    };
+}
+
+std::wstring_view popupMetricLabel(PopupMetricSlot slot) noexcept
+{
+    switch (slot) {
+    case PopupMetricSlot::CpuUsage:
+        return L"CPU 使用率";
+    case PopupMetricSlot::MemoryUsage:
+        return L"内存使用率";
+    case PopupMetricSlot::CpuTemperature:
+        return L"CPU 温度";
+    case PopupMetricSlot::SystemDiskCapacity:
+        return L"系统盘 已用/总量";
+    case PopupMetricSlot::DiskRead:
+        return L"系统盘读取";
+    case PopupMetricSlot::DiskWrite:
+        return L"系统盘写入";
+    case PopupMetricSlot::NetworkReceive:
+        return L"物理网卡接收";
+    case PopupMetricSlot::NetworkSend:
+        return L"物理网卡发送";
+    }
+    return {};
+}
+
 D2DRenderer::~D2DRenderer() noexcept
 {
     shutdown();
@@ -31,7 +113,8 @@ D2DRenderer::~D2DRenderer() noexcept
 
 HRESULT D2DRenderer::initialize() noexcept
 {
-    if (d2dFactory_ && dwriteFactory_ && titleFormat_ && valueFormat_ && statusFormat_) {
+    if (d2dFactory_ && dwriteFactory_ && titleFormat_ && labelFormat_
+        && topValueFormat_ && lowerValueFormat_ && statusFormat_) {
         return S_OK;
     }
 
@@ -54,52 +137,54 @@ HRESULT D2DRenderer::initialize() noexcept
         return result;
     }
 
+    const auto createFormat = [&dwriteFactory](
+        FLOAT size,
+        DWRITE_FONT_WEIGHT weight,
+        Microsoft::WRL::ComPtr<IDWriteTextFormat>& output
+    ) noexcept {
+        return dwriteFactory->CreateTextFormat(
+            L"Segoe UI",
+            nullptr,
+            weight,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            size,
+            L"zh-CN",
+            output.GetAddressOf()
+        );
+    };
+
     Microsoft::WRL::ComPtr<IDWriteTextFormat> titleFormat;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> valueFormat;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> labelFormat;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> topValueFormat;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> lowerValueFormat;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> statusFormat;
 
-    result = dwriteFactory->CreateTextFormat(
-        L"Segoe UI",
-        nullptr,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_STRETCH_NORMAL,
-        18.0F,
-        L"zh-CN",
-        titleFormat.GetAddressOf()
-    );
+    result = createFormat(18.0F, DWRITE_FONT_WEIGHT_SEMI_BOLD, titleFormat);
     if (SUCCEEDED(result)) {
-        result = dwriteFactory->CreateTextFormat(
-            L"Segoe UI",
-            nullptr,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL,
-            30.0F,
-            L"zh-CN",
-            valueFormat.GetAddressOf()
-        );
+        result = createFormat(13.0F, DWRITE_FONT_WEIGHT_NORMAL, labelFormat);
     }
     if (SUCCEEDED(result)) {
-        result = dwriteFactory->CreateTextFormat(
-            L"Segoe UI",
-            nullptr,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL,
-            13.0F,
-            L"zh-CN",
-            statusFormat.GetAddressOf()
-        );
+        result = createFormat(30.0F, DWRITE_FONT_WEIGHT_SEMI_BOLD, topValueFormat);
     }
     if (SUCCEEDED(result)) {
-        result = configureFormat(titleFormat.Get());
+        result = createFormat(18.0F, DWRITE_FONT_WEIGHT_SEMI_BOLD, lowerValueFormat);
     }
     if (SUCCEEDED(result)) {
-        result = configureFormat(valueFormat.Get());
+        result = createFormat(13.0F, DWRITE_FONT_WEIGHT_NORMAL, statusFormat);
     }
-    if (SUCCEEDED(result)) {
-        result = configureFormat(statusFormat.Get());
+
+    const std::array<IDWriteTextFormat*, 5> formats{
+        titleFormat.Get(),
+        labelFormat.Get(),
+        topValueFormat.Get(),
+        lowerValueFormat.Get(),
+        statusFormat.Get(),
+    };
+    for (IDWriteTextFormat* format : formats) {
+        if (SUCCEEDED(result)) {
+            result = configureFormat(format);
+        }
     }
     if (FAILED(result)) {
         return result;
@@ -108,7 +193,9 @@ HRESULT D2DRenderer::initialize() noexcept
     d2dFactory_ = std::move(d2dFactory);
     dwriteFactory_ = std::move(dwriteFactory);
     titleFormat_ = std::move(titleFormat);
-    valueFormat_ = std::move(valueFormat);
+    labelFormat_ = std::move(labelFormat);
+    topValueFormat_ = std::move(topValueFormat);
+    lowerValueFormat_ = std::move(lowerValueFormat);
     statusFormat_ = std::move(statusFormat);
     return S_OK;
 }
@@ -127,87 +214,145 @@ HRESULT D2DRenderer::paint(HWND window, const MonitorDisplayState& state) noexce
         return S_OK;
     }
 
-    const UINT dpi = GetDpiForWindow(window);
+    UINT dpi = GetDpiForWindow(window);
     if (dpi == 0U) {
         return win32Failure();
     }
     const FLOAT dpiValue = static_cast<FLOAT>(dpi);
     renderTarget_->SetDpi(dpiValue, dpiValue);
 
-    const D2D1_SIZE_F size = renderTarget_->GetSize();
-    renderTarget_->BeginDraw();
-    renderTarget_->SetTransform(D2D1::Matrix3x2F::Identity());
-    renderTarget_->Clear(D2D1::ColorF(0x111827));
+    result = render(renderTarget_.Get(), state);
+    if (result == D2DERR_RECREATE_TARGET) {
+        discardDeviceResources();
+        static_cast<void>(InvalidateRect(window, nullptr, FALSE));
+    }
+    return result;
+}
 
-    const D2D1_RECT_F titleRect = D2D1::RectF(20.0F, 14.0F, size.width - 20.0F, 44.0F);
-    result = drawText(L"资源监视器", titleFormat_.Get(), titleRect, primaryBrush_.Get());
+HRESULT D2DRenderer::render(
+    ID2D1RenderTarget* target,
+    const MonitorDisplayState& state
+) noexcept
+{
+    if (target == nullptr) {
+        return E_INVALIDARG;
+    }
+    if (!titleFormat_ || !labelFormat_ || !topValueFormat_
+        || !lowerValueFormat_ || !statusFormat_) {
+        return E_UNEXPECTED;
+    }
 
-    constexpr FLOAT contentLeft = 12.0F;
-    const FLOAT contentRight = size.width - 12.0F;
-    const FLOAT columnWidth = (contentRight - contentLeft) / 3.0F;
-    const auto drawMetricColumn = [this](
-        std::wstring_view label,
-        const FormattedMetric& metric,
-        FLOAT left,
-        FLOAT right
-    ) noexcept {
-        HRESULT columnResult = drawText(
-            label,
-            statusFormat_.Get(),
-            D2D1::RectF(left, 58.0F, right, 82.0F),
-            secondaryBrush_.Get()
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> primaryBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> secondaryBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> separatorBrush;
+    HRESULT result = target->CreateSolidColorBrush(
+        kPrimaryColor,
+        primaryBrush.GetAddressOf()
+    );
+    if (SUCCEEDED(result)) {
+        result = target->CreateSolidColorBrush(
+            kSecondaryColor,
+            secondaryBrush.GetAddressOf()
         );
-        if (SUCCEEDED(columnResult)) {
-            columnResult = drawText(
-                metric.valueText,
-                valueFormat_.Get(),
-                D2D1::RectF(left, 82.0F, right, 126.0F),
-                primaryBrush_.Get()
-            );
-        }
-        if (SUCCEEDED(columnResult) && !metric.statusText.empty()) {
-            columnResult = drawText(
-                metric.statusText,
-                statusFormat_.Get(),
-                D2D1::RectF(left, 126.0F, right, 150.0F),
-                secondaryBrush_.Get()
-            );
-        }
-        return columnResult;
+    }
+    if (SUCCEEDED(result)) {
+        result = target->CreateSolidColorBrush(
+            kSeparatorColor,
+            separatorBrush.GetAddressOf()
+        );
+    }
+    if (FAILED(result)) {
+        return result;
+    }
+
+    const PopupLayout layout = popupLayout();
+    const std::array<const FormattedMetric*, 8> metrics{
+        &state.cpuUsage,
+        &state.memoryUsage,
+        &state.cpuTemperature,
+        &state.systemDiskCapacity,
+        &state.diskReadRate,
+        &state.diskWriteRate,
+        &state.networkReceiveRate,
+        &state.networkSendRate,
     };
 
-    if (SUCCEEDED(result)) {
-        result = drawMetricColumn(
-            L"CPU 使用率",
-            state.cpuUsage,
-            contentLeft,
-            contentLeft + columnWidth
+    target->BeginDraw();
+    target->SetTransform(D2D1::Matrix3x2F::Identity());
+    target->Clear(kBackgroundColor);
+
+    result = drawText(
+        target,
+        L"资源监视器",
+        titleFormat_.Get(),
+        layout.title,
+        primaryBrush.Get()
+    );
+    for (std::size_t index = 0; index < metrics.size() && SUCCEEDED(result); ++index) {
+        const auto slot = static_cast<PopupMetricSlot>(index);
+        const PopupMetricLayout& metricLayout = layout.metrics[index];
+        result = drawText(
+            target,
+            popupMetricLabel(slot),
+            labelFormat_.Get(),
+            metricLayout.label,
+            secondaryBrush.Get()
         );
+        if (SUCCEEDED(result)) {
+            result = drawText(
+                target,
+                metrics[index]->valueText,
+                index < 3U ? topValueFormat_.Get() : lowerValueFormat_.Get(),
+                metricLayout.value,
+                primaryBrush.Get()
+            );
+        }
+        if (SUCCEEDED(result) && !metrics[index]->statusText.empty()) {
+            result = drawText(
+                target,
+                metrics[index]->statusText,
+                statusFormat_.Get(),
+                metricLayout.status,
+                secondaryBrush.Get()
+            );
+        }
     }
     if (SUCCEEDED(result)) {
-        result = drawMetricColumn(
-            L"内存使用率",
-            state.memoryUsage,
-            contentLeft + columnWidth,
-            contentLeft + (2.0F * columnWidth)
-        );
-    }
-    if (SUCCEEDED(result)) {
-        result = drawMetricColumn(
-            L"CPU 温度",
-            state.cpuTemperature,
-            contentLeft + (2.0F * columnWidth),
-            contentRight
-        );
+        for (const D2D1_RECT_F& separator : layout.separators) {
+            target->FillRectangle(separator, separatorBrush.Get());
+        }
     }
 
-    const HRESULT endResult = renderTarget_->EndDraw();
-    if (endResult == D2DERR_RECREATE_TARGET) {
-        discardDeviceResources();
-        return S_OK;
+    const HRESULT endResult = target->EndDraw();
+    return FAILED(endResult) ? endResult : result;
+}
+
+HRESULT D2DRenderer::measureText(
+    std::wstring_view text,
+    PopupTextRole role,
+    DWRITE_TEXT_METRICS& metrics
+) const noexcept
+{
+    metrics = {};
+    IDWriteTextFormat* format = formatForRole(role);
+    if (!dwriteFactory_ || format == nullptr) {
+        return E_UNEXPECTED;
     }
-    if (FAILED(endResult)) {
-        return endResult;
+    if (text.size() > static_cast<std::size_t>(std::numeric_limits<UINT32>::max())) {
+        return E_INVALIDARG;
+    }
+
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+    HRESULT result = dwriteFactory_->CreateTextLayout(
+        text.data(),
+        static_cast<UINT32>(text.size()),
+        format,
+        4096.0F,
+        4096.0F,
+        layout.GetAddressOf()
+    );
+    if (SUCCEEDED(result)) {
+        result = layout->GetMetrics(&metrics);
     }
     return result;
 }
@@ -228,8 +373,6 @@ void D2DRenderer::resize(UINT pixelWidth, UINT pixelHeight) noexcept
 
 void D2DRenderer::discardDeviceResources() noexcept
 {
-    secondaryBrush_.Reset();
-    primaryBrush_.Reset();
     renderTarget_.Reset();
 }
 
@@ -237,7 +380,9 @@ void D2DRenderer::shutdown() noexcept
 {
     discardDeviceResources();
     statusFormat_.Reset();
-    valueFormat_.Reset();
+    lowerValueFormat_.Reset();
+    topValueFormat_.Reset();
+    labelFormat_.Reset();
     titleFormat_.Reset();
     dwriteFactory_.Reset();
     d2dFactory_.Reset();
@@ -245,7 +390,8 @@ void D2DRenderer::shutdown() noexcept
 
 HRESULT D2DRenderer::ensureDeviceResources(HWND window) noexcept
 {
-    if (!d2dFactory_ || !dwriteFactory_ || !titleFormat_ || !valueFormat_ || !statusFormat_) {
+    if (!d2dFactory_ || !dwriteFactory_ || !titleFormat_ || !labelFormat_
+        || !topValueFormat_ || !lowerValueFormat_ || !statusFormat_) {
         return E_UNEXPECTED;
     }
     if (renderTarget_ && renderTarget_->GetHwnd() == window) {
@@ -265,14 +411,10 @@ HRESULT D2DRenderer::ensureDeviceResources(HWND window) noexcept
         return S_OK;
     }
 
-    const UINT dpi = GetDpiForWindow(window);
+    UINT dpi = GetDpiForWindow(window);
     if (dpi == 0U) {
         return win32Failure();
     }
-
-    Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> renderTarget;
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> primaryBrush;
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> secondaryBrush;
 
     const FLOAT dpiValue = static_cast<FLOAT>(dpi);
     const auto renderProperties = D2D1::RenderTargetProperties(
@@ -287,44 +429,34 @@ HRESULT D2DRenderer::ensureDeviceResources(HWND window) noexcept
         D2D1_PRESENT_OPTIONS_NONE
     );
 
-    HRESULT result = d2dFactory_->CreateHwndRenderTarget(
+    Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> renderTarget;
+    const HRESULT result = d2dFactory_->CreateHwndRenderTarget(
         renderProperties,
         windowProperties,
         renderTarget.GetAddressOf()
     );
-    if (SUCCEEDED(result)) {
-        result = renderTarget->CreateSolidColorBrush(
-            D2D1::ColorF(0xF9FAFB),
-            primaryBrush.GetAddressOf()
-        );
-    }
-    if (SUCCEEDED(result)) {
-        result = renderTarget->CreateSolidColorBrush(
-            D2D1::ColorF(0x9CA3AF),
-            secondaryBrush.GetAddressOf()
-        );
-    }
     if (FAILED(result)) {
         return result;
     }
-
     renderTarget_ = std::move(renderTarget);
-    primaryBrush_ = std::move(primaryBrush);
-    secondaryBrush_ = std::move(secondaryBrush);
     return S_OK;
 }
 
 HRESULT D2DRenderer::drawText(
+    ID2D1RenderTarget* target,
     std::wstring_view text,
     IDWriteTextFormat* format,
     const D2D1_RECT_F& layout,
     ID2D1Brush* brush
-) noexcept
+) const noexcept
 {
+    if (target == nullptr || format == nullptr || brush == nullptr) {
+        return E_INVALIDARG;
+    }
     if (text.size() > static_cast<std::size_t>(std::numeric_limits<UINT32>::max())) {
         return E_INVALIDARG;
     }
-    renderTarget_->DrawTextW(
+    target->DrawTextW(
         text.data(),
         static_cast<UINT32>(text.size()),
         format,
@@ -333,6 +465,23 @@ HRESULT D2DRenderer::drawText(
         D2D1_DRAW_TEXT_OPTIONS_CLIP
     );
     return S_OK;
+}
+
+IDWriteTextFormat* D2DRenderer::formatForRole(PopupTextRole role) const noexcept
+{
+    switch (role) {
+    case PopupTextRole::Title:
+        return titleFormat_.Get();
+    case PopupTextRole::Label:
+        return labelFormat_.Get();
+    case PopupTextRole::TopValue:
+        return topValueFormat_.Get();
+    case PopupTextRole::LowerValue:
+        return lowerValueFormat_.Get();
+    case PopupTextRole::Status:
+        return statusFormat_.Get();
+    }
+    return nullptr;
 }
 
 } // namespace resource_monitor::win32

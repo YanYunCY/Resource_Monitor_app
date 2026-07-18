@@ -106,24 +106,66 @@ bool AppController::initialize(HINSTANCE instance)
         return false;
     }
 
-    const HWND notificationWindow = hostWindow_;
     lifecycle_ = Lifecycle::Running;
+    static_cast<void>(samplingSession_.beginInitial());
     publishSmokeState();
-    sampling_ = std::make_unique<SamplingCoordinator>(
-        std::make_unique<WindowsResourceCollector>(
-            std::make_unique<GetSystemTimesGateway>(),
-            std::make_unique<GlobalMemoryStatusGateway>()
-        ),
-        SamplingIntervals{
-            std::chrono::milliseconds(1000),
-            std::chrono::milliseconds(5000)
-        },
-        [this, notificationWindow](Snapshot snapshot) noexcept {
-            publishSnapshot(notificationWindow, std::move(snapshot));
-        }
-    );
-    sampling_->start(false);
+    static_cast<void>(startSampling(false));
     return true;
+}
+
+bool AppController::startSampling(bool foreground) noexcept
+{
+    const std::uint64_t generation = samplingSession_.activeGeneration();
+    const HWND notificationWindow = hostWindow_;
+    if (generation == 0 || notificationWindow == nullptr) {
+        return false;
+    }
+
+    try {
+        auto sampling = std::make_unique<SamplingCoordinator>(
+            std::make_unique<WindowsResourceCollector>(
+                std::make_unique<GetSystemTimesGateway>(),
+                std::make_unique<GlobalMemoryStatusGateway>(),
+                std::make_unique<WindowsDiskMetricProvider>(),
+                std::make_unique<WindowsNetworkMetricProvider>()
+            ),
+            SamplingIntervals{
+                std::chrono::milliseconds(1000),
+                std::chrono::milliseconds(5000)
+            },
+            [this, notificationWindow, generation](Snapshot snapshot) {
+                publishSnapshot(notificationWindow, generation, std::move(snapshot));
+            },
+            [this, generation]() noexcept {
+                signalSamplingFailure(generation, true);
+            }
+        );
+        sampling->start(foreground);
+        sampling_ = std::move(sampling);
+        return true;
+    } catch (...) {
+        handleSamplingFailure(generation);
+        return false;
+    }
+}
+
+bool AppController::restartSampling() noexcept
+{
+    if (lifecycle_ != Lifecycle::Running
+        || samplingSession_.phase() != SamplingSessionPhase::Stopped) {
+        return false;
+    }
+
+    const std::uint64_t oldGeneration = samplingSession_.activeGeneration();
+    sampling_.reset();
+    mailbox_.discard(oldGeneration);
+    pendingSamplingFailure_.exchange(0, std::memory_order_acq_rel);
+
+    if (!samplingSession_.beginRestart()) {
+        return false;
+    }
+    publishSmokeState();
+    return startSampling(popup_ && popup_->visible());
 }
 
 bool AppController::createHostWindow(HINSTANCE instance)
@@ -211,30 +253,89 @@ int AppController::runMessageLoop()
     }
 }
 
-void AppController::publishSnapshot(HWND notificationWindow, Snapshot snapshot) noexcept
+void AppController::publishSnapshot(
+    HWND notificationWindow,
+    std::uint64_t generation,
+    Snapshot snapshot
+)
 {
-    try {
-        const auto ticket = mailbox_.publish(std::move(snapshot));
-        if (ticket && !PostMessageW(notificationWindow, kSnapshotReadyMessage, 0, 0)) {
-            mailbox_.notificationFailed(*ticket);
-        }
-    } catch (...) {
+    const auto ticket = mailbox_.publish(std::move(snapshot), generation);
+    if (ticket && !PostMessageW(
+            notificationWindow,
+            kSnapshotReadyMessage,
+            static_cast<WPARAM>(generation),
+            0)) {
+        mailbox_.notificationFailed(*ticket);
     }
 }
 
-void AppController::consumeLatestSnapshot() noexcept
+void AppController::consumeLatestSnapshot(std::uint64_t generation) noexcept
 {
     if (lifecycle_ != Lifecycle::Running || !popup_) {
         return;
     }
     try {
-        if (auto snapshot = mailbox_.takeLatest()) {
-            displayState_ = MonitorDisplayState::fromSnapshot(*snapshot);
-            snapshotReady_ = true;
+        auto snapshot = mailbox_.takeLatest(generation);
+        if (!snapshot) {
+            return;
+        }
+        auto nextDisplayState = MonitorDisplayState::fromSnapshot(*snapshot);
+        if (!samplingSession_.acceptSnapshot(generation)) {
+            return;
+        }
+        displayState_ = std::move(nextDisplayState);
+        snapshotReady_ = true;
+        popup_->setDisplayState(displayState_);
+        publishSmokeState();
+    } catch (...) {
+    }
+}
+
+void AppController::signalSamplingFailure(
+    std::uint64_t generation,
+    bool postWakeup
+) noexcept
+{
+    if (generation == 0) {
+        return;
+    }
+    pendingSamplingFailure_.store(generation, std::memory_order_release);
+    if (postWakeup && hostWindow_ != nullptr) {
+        PostMessageW(
+            hostWindow_,
+            kSamplingFailedMessage,
+            static_cast<WPARAM>(generation),
+            0
+        );
+    }
+}
+
+void AppController::handleSamplingFailure(std::uint64_t generation) noexcept
+{
+    if (lifecycle_ != Lifecycle::Running
+        || !samplingSession_.markStopped(generation)) {
+        return;
+    }
+
+    mailbox_.discard(generation);
+    try {
+        displayState_.markDynamicMetricsSamplingStopped();
+        if (popup_) {
             popup_->setDisplayState(displayState_);
-            publishSmokeState();
         }
     } catch (...) {
+    }
+    publishSmokeState();
+}
+
+void AppController::consumePendingSamplingFailure() noexcept
+{
+    const std::uint64_t generation = pendingSamplingFailure_.exchange(
+        0,
+        std::memory_order_acquire
+    );
+    if (generation != 0) {
+        handleSamplingFailure(generation);
     }
 }
 
@@ -252,23 +353,14 @@ void AppController::publishSmokeState() noexcept
     smokeState_->trayAdded = tray_ && tray_->added() ? 1U : 0U;
     smokeState_->popupVisible = popup_ && popup_->visible() ? 1U : 0U;
     smokeState_->snapshotReady = snapshotReady_ ? 1U : 0U;
+    smokeState_->samplingStopped = samplingSession_.presentsStopped() ? 1U : 0U;
     smokeState_->popupHandle = popup_
         ? static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(popup_->handle()))
         : 0U;
+    smokeState_->samplingGeneration = samplingSession_.activeGeneration();
     smokeState_->snapshotSequence = displayState_.sequence;
     smokeState_->paintCount = popup_ ? popup_->paintCount() : 0U;
-    smoke::copyMetricText(displayState_.cpuUsage.valueText, smokeState_->cpuUsageValue);
-    smoke::copyMetricText(displayState_.cpuUsage.statusText, smokeState_->cpuUsageStatus);
-    smoke::copyMetricText(displayState_.memoryUsage.valueText, smokeState_->memoryUsageValue);
-    smoke::copyMetricText(displayState_.memoryUsage.statusText, smokeState_->memoryUsageStatus);
-    smoke::copyMetricText(
-        displayState_.cpuTemperature.valueText,
-        smokeState_->cpuTemperatureValue
-    );
-    smoke::copyMetricText(
-        displayState_.cpuTemperature.statusText,
-        smokeState_->cpuTemperatureStatus
-    );
+    smoke::copyDisplayMetrics(displayState_, *smokeState_);
     MemoryBarrier();
     InterlockedIncrement(&smokeState_->publicationSequence);
 }
@@ -301,6 +393,8 @@ void AppController::shutdown() noexcept
     lifecycle_ = Lifecycle::ShuttingDown;
 
     sampling_.reset();
+    pendingSamplingFailure_.store(0, std::memory_order_relaxed);
+    mailbox_.discard(samplingSession_.activeGeneration());
     publishSmokeState();
     if (tray_) {
         tray_->remove();
@@ -358,6 +452,8 @@ LRESULT AppController::handleHostMessage(
     LPARAM lParam
 ) noexcept
 {
+    consumePendingSamplingFailure();
+
     if (message == taskbarCreatedMessage_) {
         if (lifecycle_ == Lifecycle::Running && tray_) {
             static_cast<void>(tray_->restoreAfterTaskbarCreated());
@@ -378,6 +474,20 @@ LRESULT AppController::handleHostMessage(
             }
             return FALSE;
         }
+        if (message == smoke::kFaultMessage) {
+            if (lifecycle_ != Lifecycle::Running
+                || samplingSession_.phase() != SamplingSessionPhase::Running
+                || !sampling_) {
+                return FALSE;
+            }
+            const std::uint64_t generation = samplingSession_.activeGeneration();
+            sampling_->stop();
+            signalSamplingFailure(generation, false);
+            return TRUE;
+        }
+        if (message == smoke::kRestartMessage) {
+            return restartSampling() ? TRUE : FALSE;
+        }
         if (message == smoke::kExitMessage) {
             requestExit();
             return TRUE;
@@ -389,7 +499,9 @@ LRESULT AppController::handleHostMessage(
         requestExit();
         return 0;
     case kSnapshotReadyMessage:
-        consumeLatestSnapshot();
+        consumeLatestSnapshot(static_cast<std::uint64_t>(wParam));
+        return 0;
+    case kSamplingFailedMessage:
         return 0;
     case kTrayCallbackMessage:
         if (lifecycle_ == Lifecycle::Running && tray_) {
@@ -444,7 +556,10 @@ void AppController::showContextMenu(WPARAM wParam) noexcept
         return;
     }
 
-    HMENU menu = TrayIcon::createContextMenu(popup_->visible());
+    HMENU menu = TrayIcon::createContextMenu(
+        popup_->visible(),
+        samplingSession_.phase() == SamplingSessionPhase::Stopped
+    );
     if (menu == nullptr) {
         return;
     }
@@ -462,6 +577,8 @@ void AppController::showContextMenu(WPARAM wParam) noexcept
 
     if (command == kCommandTogglePanel && popup_) {
         popup_->toggle();
+    } else if (command == kCommandRestartSampling) {
+        static_cast<void>(restartSampling());
     } else if (command == kCommandExit) {
         requestExit();
     }

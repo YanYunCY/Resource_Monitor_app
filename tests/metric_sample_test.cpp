@@ -1,6 +1,7 @@
 #include "domain/MetricSample.h"
 #include "TestSupport.h"
 
+#include <array>
 #include <chrono>
 #include <stdexcept>
 
@@ -52,6 +53,29 @@ int main()
 
     test::require(rejectedAvailableAsUnavailable,
                   "the unavailable factory must reject Availability::Available");
+
+    constexpr std::array byteMetricKeys{
+        MetricKey::DiskUsedBytes,
+        MetricKey::DiskTotalBytes,
+        MetricKey::DiskReadBytesPerSecond,
+        MetricKey::DiskWriteBytesPerSecond,
+        MetricKey::NetworkReceiveBytesPerSecond,
+        MetricKey::NetworkSendBytesPerSecond,
+    };
+    for (std::size_t index = 0; index < byteMetricKeys.size(); ++index) {
+        const Unit unit = index < 2U ? Unit::Bytes : Unit::BytesPerSecond;
+        const auto sample = MetricSample::available(
+            byteMetricKeys[index],
+            static_cast<double>(index),
+            unit,
+            "test",
+            timestamp
+        );
+        test::require(sample.key() == byteMetricKeys[index],
+                      "every disk/network metric key must round-trip");
+        test::require(sample.unit() == unit,
+                      "byte capacity and rate units must remain distinct");
+    }
 
     return EXIT_SUCCESS;
 }

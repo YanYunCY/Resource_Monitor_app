@@ -4,12 +4,17 @@
 
 namespace resource_monitor {
 
-std::optional<SnapshotMailbox::NotificationTicket> SnapshotMailbox::publish(Snapshot snapshot)
+std::optional<SnapshotMailbox::NotificationTicket> SnapshotMailbox::publish(
+    Snapshot snapshot,
+    std::uint64_t sourceGeneration
+)
 {
     std::lock_guard lock(mutex_);
-    latest_ = std::move(snapshot);
+    const bool sourceChanged = latest_
+        && latest_->sourceGeneration != sourceGeneration;
+    latest_.emplace(Envelope{sourceGeneration, std::move(snapshot)});
 
-    if (notificationPending_) {
+    if (notificationPending_ && !sourceChanged) {
         return std::nullopt;
     }
 
@@ -18,18 +23,28 @@ std::optional<SnapshotMailbox::NotificationTicket> SnapshotMailbox::publish(Snap
     return NotificationTicket{pendingGeneration_};
 }
 
-std::optional<Snapshot> SnapshotMailbox::takeLatest()
+std::optional<Snapshot> SnapshotMailbox::takeLatest(std::uint64_t sourceGeneration)
 {
     std::lock_guard lock(mutex_);
-    notificationPending_ = false;
-
-    if (!latest_) {
+    if (!latest_ || latest_->sourceGeneration != sourceGeneration) {
         return std::nullopt;
     }
 
-    auto latest = std::move(latest_);
+    notificationPending_ = false;
+    auto snapshot = std::move(latest_->snapshot);
     latest_.reset();
-    return latest;
+    return snapshot;
+}
+
+void SnapshotMailbox::discard(std::uint64_t sourceGeneration) noexcept
+{
+    std::lock_guard lock(mutex_);
+    if (!latest_ || latest_->sourceGeneration != sourceGeneration) {
+        return;
+    }
+
+    latest_.reset();
+    notificationPending_ = false;
 }
 
 void SnapshotMailbox::notificationFailed(NotificationTicket ticket) noexcept
