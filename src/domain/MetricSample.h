@@ -8,12 +8,21 @@ namespace resource_monitor {
 
 enum class MetricKey {
     CpuUsage,
-    CpuPackageTemperature
+    MemoryUsage,
+    CpuPackageTemperature,
+    DiskUsedBytes,
+    DiskTotalBytes,
+    DiskReadBytesPerSecond,
+    DiskWriteBytesPerSecond,
+    NetworkReceiveBytesPerSecond,
+    NetworkSendBytesPerSecond
 };
 
 enum class Unit {
     Ratio,
-    Celsius
+    Celsius,
+    Bytes,
+    BytesPerSecond
 };
 
 enum class Availability {
@@ -24,7 +33,8 @@ enum class Availability {
     PermissionDenied,
     TemporarilyUnavailable,
     TimedOut,
-    Stale
+    Stale,
+    SamplingStopped
 };
 
 class MetricSample final {

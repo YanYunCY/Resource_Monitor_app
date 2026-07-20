@@ -4,14 +4,18 @@
 
 namespace resource_monitor {
 
+thread_local SamplingCoordinator* SamplingCoordinator::activeWorker_ = nullptr;
+
 SamplingCoordinator::SamplingCoordinator(
     std::unique_ptr<ICollector> collector,
     SamplingIntervals intervals,
-    SnapshotCallback callback
+    SnapshotCallback callback,
+    FailureCallback failureCallback
 )
     : collector_(std::move(collector)),
       intervals_(intervals),
-      callback_(std::move(callback))
+      callback_(std::move(callback)),
+      failureCallback_(std::move(failureCallback))
 {
 }
 
@@ -22,6 +26,11 @@ SamplingCoordinator::~SamplingCoordinator()
 
 void SamplingCoordinator::start(bool foreground)
 {
+    std::unique_lock workerLock(workerMutex_);
+    if (activeWorker_ == this) {
+        return;
+    }
+    workerChanged_.wait(workerLock, [this] { return !joinInProgress_; });
     std::scoped_lock lock(mutex_);
     if (running_) {
         return;
@@ -32,8 +41,11 @@ void SamplingCoordinator::start(bool foreground)
     running_ = true;
     try {
         worker_ = std::jthread([this](std::stop_token stopToken) {
+            activeWorker_ = this;
             run(stopToken);
+            activeWorker_ = nullptr;
         });
+        workerStopSource_ = worker_.get_stop_source();
     } catch (...) {
         running_ = false;
         throw;
@@ -53,15 +65,63 @@ void SamplingCoordinator::setForeground(bool foreground)
     condition_.notify_all();
 }
 
-void SamplingCoordinator::stop()
+void SamplingCoordinator::requestStop() noexcept
 {
-    if (!worker_.joinable()) {
-        return;
+    std::stop_source stopSource;
+    {
+        std::scoped_lock workerLock(workerMutex_);
+        if (joinInProgress_) {
+            stopSource = workerStopSource_;
+        } else if (!worker_.joinable()) {
+            return;
+        } else {
+            stopSource = workerStopSource_;
+        }
     }
 
-    worker_.request_stop();
+    stopSource.request_stop();
+    condition_.notify_all();
+}
+
+void SamplingCoordinator::stop()
+{
+    std::stop_source stopSource;
+    {
+        std::unique_lock workerLock(workerMutex_);
+        if (activeWorker_ == this) {
+            stopSource = workerStopSource_;
+            workerLock.unlock();
+            stopSource.request_stop();
+            condition_.notify_all();
+            return;
+        }
+        if (joinInProgress_) {
+            stopSource = workerStopSource_;
+            workerLock.unlock();
+            stopSource.request_stop();
+            condition_.notify_all();
+            workerLock.lock();
+            workerChanged_.wait(workerLock, [this] { return !joinInProgress_; });
+            return;
+        }
+        if (!worker_.joinable()) {
+            return;
+        }
+        stopSource = workerStopSource_;
+        joinInProgress_ = true;
+    }
+
+    workerChanged_.notify_all();
+    stopSource.request_stop();
     condition_.notify_all();
     worker_.join();
+
+    {
+        std::scoped_lock workerLock(workerMutex_);
+        workerStopSource_ = {};
+        joinInProgress_ = false;
+    }
+    workerChanged_.notify_all();
 }
 
 bool SamplingCoordinator::running() const
@@ -72,6 +132,7 @@ bool SamplingCoordinator::running() const
 
 void SamplingCoordinator::run(std::stop_token stopToken)
 {
+    bool failed = false;
     try {
         while (!stopToken.stop_requested()) {
             callback_(collector_->collect());
@@ -84,10 +145,20 @@ void SamplingCoordinator::run(std::stop_token stopToken)
             });
         }
     } catch (...) {
+        failed = !stopToken.stop_requested();
     }
 
-    std::scoped_lock lock(mutex_);
-    running_ = false;
+    if (failed && failureCallback_) {
+        try {
+            failureCallback_();
+        } catch (...) {
+        }
+    }
+
+    {
+        std::scoped_lock lock(mutex_);
+        running_ = false;
+    }
 }
 
 } // namespace resource_monitor

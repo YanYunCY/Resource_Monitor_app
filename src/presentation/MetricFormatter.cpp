@@ -1,6 +1,11 @@
 #include "presentation/MetricFormatter.h"
 
+#include "domain/ByteTelemetryLimits.h"
+
 #include <cmath>
+#include <iomanip>
+#include <locale>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -20,9 +25,7 @@ const double& availableValue(const MetricSample& sample)
     return *sample.value();
 }
 
-} // namespace
-
-FormattedMetric MetricFormatter::formatCpuUsage(const MetricSample& sample)
+FormattedMetric formatRatio(const MetricSample& sample)
 {
     if (sample.availability() != Availability::Available) {
         return unavailableMetric(sample.availability());
@@ -30,6 +33,86 @@ FormattedMetric MetricFormatter::formatCpuUsage(const MetricSample& sample)
 
     const auto percent = std::lround(availableValue(sample) * 100.0);
     return {std::to_wstring(percent) + L"%", L""};
+}
+
+struct ByteScale final {
+    double factor;
+    const wchar_t* suffix;
+};
+
+FormattedMetric temporaryMetric()
+{
+    return unavailableMetric(Availability::TemporarilyUnavailable);
+}
+
+std::wstring formatTenth(double value)
+{
+    const double rounded = std::round(value * 10.0) / 10.0;
+    std::wostringstream stream;
+    stream.imbue(std::locale::classic());
+    stream << std::fixed << std::setprecision(1) << rounded;
+    std::wstring text = stream.str();
+    if (text.ends_with(L".0")) {
+        text.resize(text.size() - 2U);
+    }
+    return text;
+}
+
+ByteScale capacityScale(double total) noexcept
+{
+    if (total >= kExbibyte) {
+        return {kExbibyte, L"EiB"};
+    }
+    if (total >= kPebibyte) {
+        return {kPebibyte, L"PiB"};
+    }
+    if (total >= kTebibyte) {
+        return {kTebibyte, L"TiB"};
+    }
+    if (total >= kGibibyte) {
+        return {kGibibyte, L"GiB"};
+    }
+    if (total >= kMebibyte) {
+        return {kMebibyte, L"MiB"};
+    }
+    if (total >= kKibibyte) {
+        return {kKibibyte, L"KiB"};
+    }
+    return {1.0, L"B"};
+}
+
+ByteScale rateScale(double value) noexcept
+{
+    if (value >= kGibibyte) {
+        return {kGibibyte, L"GiB"};
+    }
+    if (value >= kMebibyte) {
+        return {kMebibyte, L"MiB"};
+    }
+    if (value >= kKibibyte) {
+        return {kKibibyte, L"KiB"};
+    }
+    return {1.0, L"B"};
+}
+
+bool isRateKey(MetricKey key) noexcept
+{
+    return key == MetricKey::DiskReadBytesPerSecond
+        || key == MetricKey::DiskWriteBytesPerSecond
+        || key == MetricKey::NetworkReceiveBytesPerSecond
+        || key == MetricKey::NetworkSendBytesPerSecond;
+}
+
+} // namespace
+
+FormattedMetric MetricFormatter::formatCpuUsage(const MetricSample& sample)
+{
+    return formatRatio(sample);
+}
+
+FormattedMetric MetricFormatter::formatMemoryUsage(const MetricSample& sample)
+{
+    return formatRatio(sample);
 }
 
 FormattedMetric MetricFormatter::formatCpuTemperature(const MetricSample& sample)
@@ -40,6 +123,80 @@ FormattedMetric MetricFormatter::formatCpuTemperature(const MetricSample& sample
 
     const auto degrees = std::lround(availableValue(sample));
     return {std::to_wstring(degrees) + L" °C", L""};
+}
+
+FormattedMetric MetricFormatter::formatDiskCapacity(
+    const MetricSample& used,
+    const MetricSample& total
+)
+{
+    if (used.key() != MetricKey::DiskUsedBytes
+        || total.key() != MetricKey::DiskTotalBytes
+        || used.unit() != Unit::Bytes
+        || total.unit() != Unit::Bytes) {
+        return temporaryMetric();
+    }
+
+    if (used.availability() != Availability::Available
+        || total.availability() != Availability::Available) {
+        if (used.availability() == total.availability()
+            && used.availability() != Availability::Available) {
+            return unavailableMetric(used.availability());
+        }
+        return temporaryMetric();
+    }
+
+    if (!used.value() || !total.value()) {
+        return temporaryMetric();
+    }
+    const double usedBytes = *used.value();
+    const double totalBytes = *total.value();
+    if (!std::isfinite(usedBytes)
+        || !std::isfinite(totalBytes)
+        || usedBytes < 0.0
+        || std::signbit(usedBytes)
+        || totalBytes <= 0.0
+        || usedBytes > totalBytes
+        || usedBytes > kMaximumByteValue
+        || totalBytes > kMaximumByteValue) {
+        return temporaryMetric();
+    }
+
+    const ByteScale scale = capacityScale(totalBytes);
+    return {
+        formatTenth(usedBytes / scale.factor)
+            + L" / "
+            + formatTenth(totalBytes / scale.factor)
+            + L" "
+            + scale.suffix,
+        L""
+    };
+}
+
+FormattedMetric MetricFormatter::formatByteRate(const MetricSample& sample)
+{
+    if (sample.availability() != Availability::Available) {
+        return unavailableMetric(sample.availability());
+    }
+    if (!isRateKey(sample.key())
+        || sample.unit() != Unit::BytesPerSecond
+        || !sample.value()) {
+        return temporaryMetric();
+    }
+
+    const double bytesPerSecond = *sample.value();
+    if (!std::isfinite(bytesPerSecond)
+        || bytesPerSecond < 0.0
+        || std::signbit(bytesPerSecond)
+        || bytesPerSecond > kMaximumByteRate) {
+        return temporaryMetric();
+    }
+
+    const ByteScale scale = rateScale(bytesPerSecond);
+    const std::wstring value = scale.factor == 1.0
+        ? std::to_wstring(static_cast<long long>(std::round(bytesPerSecond)))
+        : formatTenth(bytesPerSecond / scale.factor);
+    return {value + L" " + scale.suffix + L"/s", L""};
 }
 
 std::wstring MetricFormatter::availabilityText(Availability availability)
@@ -61,6 +218,8 @@ std::wstring MetricFormatter::availabilityText(Availability availability)
         return L"超时";
     case Availability::Stale:
         return L"数据已过期";
+    case Availability::SamplingStopped:
+        return L"采样已停止";
     }
 
     throw std::invalid_argument("unknown availability");

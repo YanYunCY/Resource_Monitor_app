@@ -100,5 +100,45 @@ int main()
                       "re-armed publication must retain only the newest snapshot");
     }
 
+    {
+        SnapshotMailbox mailbox;
+        constexpr std::uint64_t oldGeneration = 7;
+        constexpr std::uint64_t newGeneration = 8;
+
+        const auto oldTicket = mailbox.publish(makeSnapshot(40), oldGeneration);
+        test::require(oldTicket.has_value(),
+                      "the old source generation must request a notification");
+        const auto newTicket = mailbox.publish(makeSnapshot(41), newGeneration);
+        test::require(newTicket.has_value() && *newTicket != *oldTicket,
+                      "a new source generation must replace an old pending notification");
+        test::require(!mailbox.takeLatest(oldGeneration).has_value(),
+                      "a delayed old-generation notification must not take new data");
+        mailbox.discard(oldGeneration);
+        mailbox.notificationFailed(*oldTicket);
+        test::require(!mailbox.publish(makeSnapshot(42), newGeneration).has_value(),
+                      "all delayed old events must preserve the new pending notification");
+
+        auto newSnapshot = mailbox.takeLatest(newGeneration);
+        test::require(newSnapshot && newSnapshot->sequence() == 42,
+                      "the new generation must consume its preserved latest payload");
+    }
+
+    {
+        SnapshotMailbox mailbox;
+        constexpr std::uint64_t activeGeneration = 11;
+
+        test::require(mailbox.publish(makeSnapshot(50), activeGeneration).has_value(),
+                      "discard setup must publish an active-generation payload");
+        mailbox.discard(activeGeneration - 1);
+        test::require(!mailbox.publish(makeSnapshot(51), activeGeneration).has_value(),
+                      "discarding another generation must preserve active pending state");
+        mailbox.discard(activeGeneration);
+        test::require(mailbox.publish(makeSnapshot(52), activeGeneration).has_value(),
+                      "discarding the active generation must drain and re-arm it");
+        auto latest = mailbox.takeLatest(activeGeneration);
+        test::require(latest && latest->sequence() == 52,
+                      "the re-armed active generation must remain consumable");
+    }
+
     return EXIT_SUCCESS;
 }

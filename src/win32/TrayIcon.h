@@ -43,7 +43,10 @@ public:
     void remove() noexcept;
 
     [[nodiscard]] bool added() const noexcept;
-    [[nodiscard]] static HMENU createContextMenu(bool panelVisible) noexcept;
+    [[nodiscard]] static HMENU createContextMenu(
+        bool panelVisible,
+        bool samplingStopped = false
+    ) noexcept;
 
 private:
     enum class RegistrationState {

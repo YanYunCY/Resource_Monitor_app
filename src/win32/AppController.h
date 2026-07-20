@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/SamplingCoordinator.h"
+#include "core/SamplingSessionState.h"
 #include "core/SnapshotMailbox.h"
 #include "win32/D2DRenderer.h"
 #include "win32/PopupWindow.h"
@@ -9,6 +10,8 @@
 
 #include <windows.h>
 
+#include <atomic>
+#include <cstdint>
 #include <memory>
 
 namespace resource_monitor::win32 {
@@ -28,10 +31,22 @@ private:
 
     [[nodiscard]] bool initialize(HINSTANCE instance);
     [[nodiscard]] bool initializeSmokeState();
+    [[nodiscard]] bool startSampling(bool foreground) noexcept;
+    [[nodiscard]] bool restartSampling() noexcept;
     [[nodiscard]] int runMessageLoop();
     [[nodiscard]] bool createHostWindow(HINSTANCE instance);
-    void publishSnapshot(HWND notificationWindow, Snapshot snapshot) noexcept;
-    void consumeLatestSnapshot() noexcept;
+    void publishSnapshot(
+        HWND notificationWindow,
+        std::uint64_t generation,
+        Snapshot snapshot
+    );
+    void consumeLatestSnapshot(std::uint64_t generation) noexcept;
+    void signalSamplingFailure(
+        std::uint64_t generation,
+        bool postWakeup
+    ) noexcept;
+    void handleSamplingFailure(std::uint64_t generation) noexcept;
+    void consumePendingSamplingFailure() noexcept;
     void publishSmokeState() noexcept;
     void releaseSmokeState() noexcept;
     void requestExit() noexcept;
@@ -45,6 +60,8 @@ private:
     HWND hostWindow_ = nullptr;
     UINT taskbarCreatedMessage_ = 0U;
     Lifecycle lifecycle_ = Lifecycle::Constructing;
+    SamplingSessionState samplingSession_;
+    std::atomic<std::uint64_t> pendingSamplingFailure_{0};
     SnapshotMailbox mailbox_;
     D2DRenderer renderer_;
     std::unique_ptr<PopupWindow> popup_;

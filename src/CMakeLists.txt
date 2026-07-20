@@ -1,5 +1,6 @@
 add_library(resource_monitor_core STATIC
     core/SamplingCoordinator.cpp
+    core/SamplingSessionState.cpp
     core/SnapshotMailbox.cpp
     core/SyntheticCollector.cpp
     domain/MetricSample.cpp
@@ -57,6 +58,10 @@ if(WIN32)
         win32/PopupWindow.cpp
         win32/SmokeProtocol.cpp
         win32/TrayIcon.cpp
+        win32/WindowsCpuCollector.cpp
+        win32/WindowsDiskMetricProvider.cpp
+        win32/WindowsNetworkMetricProvider.cpp
+        win32/WindowsResourceCollector.cpp
     )
 
     add_library(ResourceMonitor::Win32Support ALIAS resource_monitor_win32_support)
@@ -83,6 +88,8 @@ if(WIN32)
             d2d1
             dwrite
             gdi32
+            iphlpapi
+            pdh
             shell32
             user32
     )

@@ -11,6 +11,16 @@
 
 namespace resource_monitor::win32 {
 
+struct PopupPlacement final {
+    LONG x = 0;
+    LONG y = 0;
+    UINT pixelWidth = 0;
+    UINT pixelHeight = 0;
+    bool clipsPreferredContent = true;
+};
+
+[[nodiscard]] PopupPlacement popupPlacement(const RECT& workArea, UINT dpi) noexcept;
+
 class PopupWindow final {
 public:
     using VisibilityChanged = std::function<void(PanelVisibility)>;
@@ -32,6 +42,7 @@ public:
     void setDisplayState(MonitorDisplayState state);
 
     void showNearWorkArea() noexcept;
+    void placeInWorkArea(const RECT& workArea, UINT dpi) noexcept;
     void hide() noexcept;
     void toggle() noexcept;
     void cancelPendingDeactivateHide() noexcept;
@@ -54,7 +65,6 @@ private:
 
     LRESULT handleMessage(UINT message, WPARAM wParam, LPARAM lParam) noexcept;
     void setVisibilityState(PanelVisibility visibility) noexcept;
-    void positionInWorkArea(const RECT& workArea, UINT dpi) noexcept;
 
     D2DRenderer& renderer_;
     VisibilityChanged visibilityChanged_;

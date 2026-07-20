@@ -18,13 +18,24 @@ public:
         ) = default;
     };
 
-    [[nodiscard]] std::optional<NotificationTicket> publish(Snapshot snapshot);
-    [[nodiscard]] std::optional<Snapshot> takeLatest();
+    [[nodiscard]] std::optional<NotificationTicket> publish(
+        Snapshot snapshot,
+        std::uint64_t sourceGeneration = 0
+    );
+    [[nodiscard]] std::optional<Snapshot> takeLatest(
+        std::uint64_t sourceGeneration = 0
+    );
+    void discard(std::uint64_t sourceGeneration = 0) noexcept;
     void notificationFailed(NotificationTicket ticket) noexcept;
 
 private:
+    struct Envelope final {
+        std::uint64_t sourceGeneration;
+        Snapshot snapshot;
+    };
+
     std::mutex mutex_;
-    std::optional<Snapshot> latest_;
+    std::optional<Envelope> latest_;
     bool notificationPending_ = false;
     std::uint64_t pendingGeneration_ = 0;
     std::uint64_t nextGeneration_ = 0;
