@@ -77,5 +77,29 @@ int main()
                       "byte capacity and rate units must remain distinct");
     }
 
+    constexpr std::array gpuMetricKeys{
+        MetricKey::GpuUsage,
+        MetricKey::GpuDedicatedMemoryUsedBytes,
+        MetricKey::GpuDedicatedMemoryTotalBytes,
+    };
+    constexpr std::array gpuMetricUnits{
+        Unit::Ratio,
+        Unit::Bytes,
+        Unit::Bytes,
+    };
+    for (std::size_t index = 0; index < gpuMetricKeys.size(); ++index) {
+        const auto sample = MetricSample::available(
+            gpuMetricKeys[index],
+            static_cast<double>(index),
+            gpuMetricUnits[index],
+            "test",
+            timestamp
+        );
+        test::require(sample.key() == gpuMetricKeys[index],
+                      "every GPU metric key must round-trip");
+        test::require(sample.unit() == gpuMetricUnits[index],
+                      "GPU usage and dedicated memory units must remain distinct");
+    }
+
     return EXIT_SUCCESS;
 }

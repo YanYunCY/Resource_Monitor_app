@@ -60,6 +60,7 @@ if(WIN32)
         win32/TrayIcon.cpp
         win32/WindowsCpuCollector.cpp
         win32/WindowsDiskMetricProvider.cpp
+        win32/WindowsGpuMetricProvider.cpp
         win32/WindowsNetworkMetricProvider.cpp
         win32/WindowsResourceCollector.cpp
     )

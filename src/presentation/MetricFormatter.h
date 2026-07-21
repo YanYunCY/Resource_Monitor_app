@@ -15,8 +15,13 @@ class MetricFormatter final {
 public:
     [[nodiscard]] static FormattedMetric formatCpuUsage(const MetricSample& sample);
     [[nodiscard]] static FormattedMetric formatMemoryUsage(const MetricSample& sample);
+    [[nodiscard]] static FormattedMetric formatGpuUsage(const MetricSample& sample);
     [[nodiscard]] static FormattedMetric formatCpuTemperature(const MetricSample& sample);
     [[nodiscard]] static FormattedMetric formatDiskCapacity(
+        const MetricSample& used,
+        const MetricSample& total
+    );
+    [[nodiscard]] static FormattedMetric formatGpuDedicatedMemory(
         const MetricSample& used,
         const MetricSample& total
     );
