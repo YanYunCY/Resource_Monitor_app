@@ -16,6 +16,14 @@ namespace {
 constexpr wchar_t kHostWindowName[] = L"Resource Monitor Host";
 constexpr wchar_t kTrayTooltip[] = L"资源监视器";
 
+struct SmokeSnapshotObservation final {
+    std::uint64_t generation = 0U;
+    std::uint64_t sequence = 0U;
+    std::int64_t timestamp = 0;
+};
+
+SmokeSnapshotObservation smokeSnapshotObservation;
+
 bool ensureHostClass(HINSTANCE instance) noexcept
 {
     WNDCLASSEXW windowClass{};
@@ -55,6 +63,7 @@ int AppController::run(HINSTANCE instance, int showCommand, const wchar_t* comma
             smokeConfiguration_ = std::make_unique<smoke::Configuration>(
                 smokeArguments.configuration
             );
+            smokeSnapshotObservation = {};
         }
         if (!initialize(instance)) {
             shutdown();
@@ -280,12 +289,23 @@ void AppController::consumeLatestSnapshot(std::uint64_t generation) noexcept
         if (!snapshot) {
             return;
         }
+        const std::uint64_t snapshotSequence = snapshot->sequence();
+        const auto snapshotTimestamp = std::chrono::duration_cast<std::chrono::microseconds>(
+            snapshot->timestamp().time_since_epoch()
+        ).count();
         auto nextDisplayState = MonitorDisplayState::fromSnapshot(*snapshot);
         if (!samplingSession_.acceptSnapshot(generation)) {
             return;
         }
         displayState_ = std::move(nextDisplayState);
         snapshotReady_ = true;
+        if (smokeConfiguration_) {
+            smokeSnapshotObservation = {
+                generation,
+                snapshotSequence,
+                snapshotTimestamp,
+            };
+        }
         popup_->setDisplayState(displayState_);
         publishSmokeState();
     } catch (...) {
@@ -466,6 +486,16 @@ LRESULT AppController::handleHostMessage(
         if (message == smoke::kQueryMessage) {
             publishSmokeState();
             return static_cast<LRESULT>(smoke::kProtocolVersion);
+        }
+        if (message == smoke::kSnapshotTimestampMessage) {
+            const auto expectedSequence = static_cast<std::uint64_t>(lParam);
+            if (smokeSnapshotObservation.generation
+                    != samplingSession_.activeGeneration()
+                || smokeSnapshotObservation.sequence != expectedSequence
+                || smokeSnapshotObservation.timestamp == 0) {
+                return 0;
+            }
+            return static_cast<LRESULT>(smokeSnapshotObservation.timestamp);
         }
         if (message == smoke::kToggleMessage) {
             if (lifecycle_ == Lifecycle::Running && popup_) {

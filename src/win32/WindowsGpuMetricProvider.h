@@ -48,6 +48,12 @@ struct GpuAdapterInventoryResult final {
     std::vector<GpuAdapterInventoryRow> adapters;
 };
 
+struct GpuAdapterClassificationResult final {
+    NativeMetricStatus status;
+    bool hardware = false;
+    bool integrated = false;
+};
+
 struct GpuPdhArrayRow final {
     std::wstring instanceName;
     std::uint32_t counterStatus = 0;
@@ -57,6 +63,11 @@ struct GpuPdhArrayRow final {
 struct GpuPdhArrayResult final {
     NativeMetricStatus status;
     std::vector<GpuPdhArrayRow> rows;
+};
+
+struct GpuPdhInstanceNameResult final {
+    NativeMetricStatus status;
+    std::vector<std::wstring> names;
 };
 
 struct GpuMetricValue final {
@@ -94,6 +105,10 @@ struct ParsedGpuAdapterMemoryInstance final {
 );
 [[nodiscard]] std::optional<ParsedGpuAdapterMemoryInstance>
 parseGpuAdapterMemoryInstance(std::wstring_view instanceName);
+[[nodiscard]] NativeMetricStatus reconcileGpuAdapterClassifications(
+    std::vector<GpuAdapterInventoryRow>& adapters,
+    const std::vector<GpuAdapterClassificationResult>& classifications
+);
 [[nodiscard]] GpuMetricValue aggregateGpuUsage(
     const std::vector<GpuPdhArrayRow>& rows,
     GpuLuid selectedLuid
@@ -123,6 +138,9 @@ public:
         GpuPdhCounterHandle& counter
     ) = 0;
     [[nodiscard]] virtual NativeMetricStatus collect(GpuPdhQueryHandle query) = 0;
+    [[nodiscard]] virtual GpuPdhInstanceNameResult counterInstanceNames(
+        GpuPdhCounterHandle counter
+    ) = 0;
     [[nodiscard]] virtual GpuPdhArrayResult formattedCounterArray(
         GpuPdhCounterHandle counter
     ) = 0;
@@ -161,6 +179,9 @@ public:
     ) override;
     [[nodiscard]] NativeMetricStatus collect(
         GpuPdhQueryHandle query
+    ) override;
+    [[nodiscard]] GpuPdhInstanceNameResult counterInstanceNames(
+        GpuPdhCounterHandle counter
     ) override;
     [[nodiscard]] GpuPdhArrayResult formattedCounterArray(
         GpuPdhCounterHandle counter

@@ -23,6 +23,7 @@ namespace resource_monitor::win32 {
 namespace {
 
 constexpr std::uint32_t kInvalidData = 13u;
+constexpr std::uint32_t kDxcoreAdapterNotFound = 0x80070057u;
 constexpr const char* kGpuUsageSource = "windows.pdh.gpu_engine";
 constexpr const char* kGpuMemorySource = "windows.pdh.gpu_adapter_memory";
 constexpr const char* kGpuTotalSource = "windows.dxgi";
@@ -365,6 +366,52 @@ std::optional<ParsedGpuAdapterMemoryInstance> parseGpuAdapterMemoryInstance(
     return ParsedGpuAdapterMemoryInstance{luid->luid, *physicalAdapter};
 }
 
+NativeMetricStatus reconcileGpuAdapterClassifications(
+    std::vector<GpuAdapterInventoryRow>& adapters,
+    const std::vector<GpuAdapterClassificationResult>& classifications
+)
+{
+    if (adapters.size() != classifications.size()) {
+        return temporary(kInvalidData);
+    }
+
+    for (std::size_t index = 0; index < adapters.size(); ++index) {
+        auto& adapter = adapters[index];
+        const auto& classification = classifications[index];
+        if (adapter.software) {
+            adapter.hardware = false;
+            adapter.integrated = false;
+            continue;
+        }
+        if (classification.status.category == NativeMetricCategory::Success) {
+            adapter.hardware = classification.hardware;
+            adapter.integrated = classification.integrated;
+            continue;
+        }
+        if (classification.status.nativeCode != kDxcoreAdapterNotFound) {
+            return classification.status;
+        }
+
+        std::optional<std::size_t> verifiedPeer;
+        for (std::size_t peerIndex = 0; peerIndex < adapters.size(); ++peerIndex) {
+            if (peerIndex != index
+                && !adapters[peerIndex].software
+                && adapters[peerIndex].pciIdentity == adapter.pciIdentity
+                && classifications[peerIndex].status.category
+                    == NativeMetricCategory::Success) {
+                verifiedPeer = peerIndex;
+                break;
+            }
+        }
+        if (!verifiedPeer) {
+            return classification.status;
+        }
+        adapter.hardware = classifications[*verifiedPeer].hardware;
+        adapter.integrated = classifications[*verifiedPeer].integrated;
+    }
+    return success();
+}
+
 GpuMetricValue aggregateGpuUsage(
     const std::vector<GpuPdhArrayRow>& rows,
     GpuLuid selectedLuid
@@ -503,6 +550,40 @@ NativeMetricStatus Win32GpuPdhApi::collect(GpuPdhQueryHandle query)
         PdhCollectQueryData(nativeQuery(query))));
 }
 
+GpuPdhInstanceNameResult Win32GpuPdhApi::counterInstanceNames(
+    GpuPdhCounterHandle counter
+)
+{
+    DWORD bufferBytes = 0;
+    DWORD itemCount = 0;
+    PDH_STATUS status = PdhGetRawCounterArrayW(
+        nativeCounter(counter), &bufferBytes, &itemCount, nullptr);
+    if (static_cast<std::uint32_t>(status) != kGpuPdhMoreData
+        || bufferBytes == 0u) {
+        return {normalizedArrayFailure(
+            pdhStatus(static_cast<std::uint32_t>(status))), {}};
+    }
+
+    std::vector<std::byte> buffer(bufferBytes);
+    auto* items = reinterpret_cast<PDH_RAW_COUNTER_ITEM_W*>(buffer.data());
+    status = PdhGetRawCounterArrayW(
+        nativeCounter(counter), &bufferBytes, &itemCount, items);
+    const NativeMetricStatus mapped = pdhStatus(static_cast<std::uint32_t>(status));
+    if (mapped.category != NativeMetricCategory::Success) {
+        return {normalizedArrayFailure(mapped), {}};
+    }
+
+    std::vector<std::wstring> names;
+    names.reserve(itemCount);
+    for (DWORD index = 0; index < itemCount; ++index) {
+        if (items[index].szName == nullptr) {
+            return {temporary(), {}};
+        }
+        names.emplace_back(items[index].szName);
+    }
+    return {success(), std::move(names)};
+}
+
 GpuPdhArrayResult Win32GpuPdhApi::formattedCounterArray(
     GpuPdhCounterHandle counter
 )
@@ -552,6 +633,7 @@ GpuAdapterInventoryResult Win32GpuAdapterGateway::enumerateAdapters()
     }
 
     std::vector<GpuAdapterInventoryRow> adapters;
+    std::vector<GpuAdapterClassificationResult> classifications;
     for (UINT index = 0;; ++index) {
         ComPtr<IDXGIAdapter1> dxgiAdapter;
         result = dxgiFactory->EnumAdapters1(index, &dxgiAdapter);
@@ -568,24 +650,30 @@ GpuAdapterInventoryResult Win32GpuAdapterGateway::enumerateAdapters()
             return {hresultStatus(result), {}};
         }
         const bool software = (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u;
-        bool hardware = false;
-        bool integrated = false;
+        GpuAdapterClassificationResult classification{success(), false, false};
         if (!software) {
             ComPtr<IDXCoreAdapter> dxcoreAdapter;
             result = dxcoreFactory->GetAdapterByLuid(
                 description.AdapterLuid, IID_PPV_ARGS(&dxcoreAdapter));
             if (FAILED(result)) {
-                return {hresultStatus(result), {}};
-            }
-            result = dxcoreAdapter->GetProperty(
-                DXCoreAdapterProperty::IsHardware, &hardware);
-            if (FAILED(result)) {
-                return {hresultStatus(result), {}};
-            }
-            result = dxcoreAdapter->GetProperty(
-                DXCoreAdapterProperty::IsIntegrated, &integrated);
-            if (FAILED(result)) {
-                return {hresultStatus(result), {}};
+                classification.status = hresultStatus(result);
+                if (static_cast<std::uint32_t>(result)
+                    != kDxcoreAdapterNotFound) {
+                    return {classification.status, {}};
+                }
+            } else {
+                result = dxcoreAdapter->GetProperty(
+                    DXCoreAdapterProperty::IsHardware,
+                    &classification.hardware);
+                if (FAILED(result)) {
+                    return {hresultStatus(result), {}};
+                }
+                result = dxcoreAdapter->GetProperty(
+                    DXCoreAdapterProperty::IsIntegrated,
+                    &classification.integrated);
+                if (FAILED(result)) {
+                    return {hresultStatus(result), {}};
+                }
             }
         }
 
@@ -600,11 +688,17 @@ GpuAdapterInventoryResult Win32GpuAdapterGateway::enumerateAdapters()
                 description.SubSysId,
                 description.Revision,
             },
-            hardware,
-            integrated,
+            false,
+            false,
             software,
             static_cast<std::uint64_t>(description.DedicatedVideoMemory),
         });
+        classifications.push_back(classification);
+    }
+    const NativeMetricStatus classificationStatus =
+        reconcileGpuAdapterClassifications(adapters, classifications);
+    if (classificationStatus.category != NativeMetricCategory::Success) {
+        return {classificationStatus, {}};
     }
     return {success(), std::move(adapters)};
 }
@@ -813,6 +907,43 @@ public:
                 collected, *current, timestamp);
         }
 
+        if (!hasBaseline_) {
+            GpuPdhInstanceNameResult engineNames =
+                pdhApi_->counterInstanceNames(engineCounter_);
+            if (engineNames.status.category != NativeMetricCategory::Success) {
+                resetQuery();
+                const auto current = selected_
+                    ? refreshSelected(candidates, *selected_)
+                    : std::nullopt;
+                if (!current) {
+                    selected_.reset();
+                    return uniformBatch(
+                        inventory.status, engineNames.status, timestamp);
+                }
+                selected_ = current;
+                return pdhFailureWithTotal(
+                    inventoryStatusFor(inventory.status, *current),
+                    engineNames.status, *current, timestamp);
+            }
+
+            std::vector<GpuPdhArrayRow> identityRows;
+            identityRows.reserve(engineNames.names.size());
+            for (auto& name : engineNames.names) {
+                identityRows.push_back({std::move(name), 0u, 0.0});
+            }
+            auto primary = selectPrimary(candidates, identityRows);
+            if (!primary) {
+                resetAll();
+                const NativeMetricStatus identityFailure = temporary(kInvalidData);
+                return uniformBatch(identityFailure, identityFailure, timestamp);
+            }
+
+            selected_ = primary;
+            hasBaseline_ = true;
+            return warmingBatch(
+                inventoryStatusFor(inventory.status, *primary), *primary, timestamp);
+        }
+
         GpuPdhArrayResult engines = pdhApi_->formattedCounterArray(engineCounter_);
         if (engines.status.category != NativeMetricCategory::Success) {
             return engineArrayFailure(
@@ -836,10 +967,9 @@ public:
         }
 
         if (!selected_) {
-            selected_ = primary;
-            hasBaseline_ = true;
-            return warmingBatch(
-                inventoryStatusFor(inventory.status, *primary), *primary, timestamp);
+            resetAll();
+            const NativeMetricStatus identityFailure = temporary(kInvalidData);
+            return uniformBatch(identityFailure, identityFailure, timestamp);
         }
         if (!sameIdentity(*selected_, *primary)) {
             resetQuery();
@@ -863,12 +993,6 @@ public:
         }
 
         selected_ = primary;
-        if (!hasBaseline_) {
-            hasBaseline_ = true;
-            return warmingBatch(
-                inventoryStatusFor(inventory.status, *primary), *primary, timestamp);
-        }
-
         const GpuMetricValue usage = aggregateGpuUsage(engines.rows, primary->luid);
         GpuPdhArrayResult memory = pdhApi_->formattedCounterArray(memoryCounter_);
         GpuDedicatedMemoryAggregation memoryValues{

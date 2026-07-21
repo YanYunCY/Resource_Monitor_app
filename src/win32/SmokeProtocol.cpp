@@ -187,6 +187,16 @@ void copyDisplayMetrics(
     );
     copyMetricText(display.networkSendRate.valueText, destination.networkSendRateValue);
     copyMetricText(display.networkSendRate.statusText, destination.networkSendRateStatus);
+    copyMetricText(display.gpuUsage.valueText, destination.gpuUsageValue);
+    copyMetricText(display.gpuUsage.statusText, destination.gpuUsageStatus);
+    copyMetricText(
+        display.gpuDedicatedMemory.valueText,
+        destination.gpuDedicatedMemoryValue
+    );
+    copyMetricText(
+        display.gpuDedicatedMemory.statusText,
+        destination.gpuDedicatedMemoryStatus
+    );
 }
 
 } // namespace resource_monitor::win32::smoke

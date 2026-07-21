@@ -1,6 +1,7 @@
 #include "win32/WindowsGpuMetricProvider.h"
 #include "TestSupport.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -118,12 +119,15 @@ public:
     NativeMetricStatus openStatus = native();
     std::vector<NativeMetricStatus> addStatuses{native(), native()};
     std::deque<NativeMetricStatus> collectStatuses;
+    std::deque<GpuPdhInstanceNameResult> instanceNameResults;
     std::deque<GpuPdhArrayResult> engineArrays;
     std::deque<GpuPdhArrayResult> memoryArrays;
+    bool formattedArraysUnavailableOnFirstCollect = false;
     std::size_t openCount = 0;
     std::size_t collectCount = 0;
     std::size_t closeCount = 0;
     std::vector<std::wstring> addedPaths;
+    std::vector<GpuPdhCounterHandle> instanceNameCounters;
     std::vector<GpuPdhCounterHandle> arrayCounters;
 
     NativeMetricStatus openQuery(GpuPdhQueryHandle& query) override
@@ -161,9 +165,38 @@ public:
         return result;
     }
 
+    GpuPdhInstanceNameResult counterInstanceNames(
+        GpuPdhCounterHandle counter
+    ) override
+    {
+        instanceNameCounters.push_back(counter);
+        if (!instanceNameResults.empty()) {
+            auto result = std::move(instanceNameResults.front());
+            instanceNameResults.pop_front();
+            return result;
+        }
+        test::require(!engineArrays.empty(),
+                      "instance-name script must contain a result");
+        auto array = std::move(engineArrays.front());
+        engineArrays.pop_front();
+        if (array.status.category != NativeMetricCategory::Success) {
+            return {array.status, {}};
+        }
+        std::vector<std::wstring> names;
+        names.reserve(array.rows.size());
+        for (auto& row : array.rows) {
+            names.push_back(std::move(row.instanceName));
+        }
+        return {array.status, std::move(names)};
+    }
+
     GpuPdhArrayResult formattedCounterArray(GpuPdhCounterHandle counter) override
     {
         arrayCounters.push_back(counter);
+        if (formattedArraysUnavailableOnFirstCollect && collectCount == 1u) {
+            return {native(NativeMetricCategory::TemporaryFailure,
+                           kGpuPdhInvalidData), {}};
+        }
         auto& queue = counter == 201u ? engineArrays : memoryArrays;
         test::require(!queue.empty(), "formatted array script must contain a result");
         auto result = std::move(queue.front());
@@ -306,6 +339,45 @@ void testSdkFreeContractsCompile()
     test::require(adapter.luid == kSelected && adapter.hardware && !adapter.integrated
                       && !adapter.software,
                   "SDK-free adapter inventory values must retain classification");
+}
+
+void testDuplicatePciRowsInheritVerifiedDxcoreClassification()
+{
+    constexpr GpuLuid first{0u, 0x127EDu};
+    constexpr GpuLuid pdhMatched{0u, 0x204F1u};
+    constexpr GpuLuid third{0u, 0x1C248u};
+    std::vector<GpuAdapterInventoryRow> rows{
+        adapter(first),
+        adapter(pdhMatched),
+        adapter(third),
+    };
+    for (auto& row : rows) {
+        row.hardware = false;
+        row.integrated = false;
+    }
+    const NativeMetricStatus missingDxcore = native(
+        NativeMetricCategory::TemporaryFailure, 0x80070057u);
+    const auto status = reconcileGpuAdapterClassifications(rows, {
+        {native(), true, false},
+        {missingDxcore, false, false},
+        {missingDxcore, false, false},
+    });
+    test::require(status.category == NativeMetricCategory::Success,
+                  "duplicate PCI rows must survive missing per-LUID DXCore records");
+    test::require(std::ranges::all_of(rows, [](const auto& row) {
+                      return row.hardware && !row.integrated;
+                  }),
+                  "duplicate PCI rows must inherit only verified peer classification");
+
+    rows[1].pciIdentity.deviceId += 1u;
+    const auto noPeer = reconcileGpuAdapterClassifications(rows, {
+        {native(), true, false},
+        {missingDxcore, false, false},
+        {missingDxcore, false, false},
+    });
+    test::require(noPeer.category == missingDxcore.category
+                      && noPeer.nativeCode == missingDxcore.nativeCode,
+                  "an unverified adapter without an exact PCI peer must still fail");
 }
 
 void testEngineInstanceParsing()
@@ -766,9 +838,11 @@ void testPersistentQuerySetupWarmingAndRealZero()
                       L"\\GPU Engine(*)\\Utilization Percentage",
                       L"\\GPU Adapter Memory(*)\\Dedicated Usage"},
                   "query setup must add both exact English wildcard counters once");
-    test::require(view->arrayCounters == std::vector<GpuPdhCounterHandle>{
-                      201u, 201u, 202u},
-                  "first collection may request names only and must not publish formatted values");
+    test::require(view->instanceNameCounters
+                      == std::vector<GpuPdhCounterHandle>{201u}
+                      && view->arrayCounters
+                      == std::vector<GpuPdhCounterHandle>{201u, 202u},
+                  "first collection must inspect raw names without reading formatted values");
 
     for (std::size_t failingAdd = 0; failingAdd < 2u; ++failingAdd) {
         auto failedPdh = std::make_unique<ScriptedPdhApi>();
@@ -785,6 +859,35 @@ void testPersistentQuerySetupWarmingAndRealZero()
         test::require(failedView->openCount == 1u && failedView->closeCount == 1u,
                       "partial counter addition must close the all-or-nothing query");
     }
+}
+
+void testFirstCollectIgnoresUnavailableFormattedArrays()
+{
+    const auto timestamp = Snapshot::Timestamp{} + std::chrono::seconds(10);
+    auto pdh = std::make_unique<ScriptedPdhApi>();
+    auto* view = pdh.get();
+    pdh->formattedArraysUnavailableOnFirstCollect = true;
+    pdh->instanceNameResults.push_back({
+        native(), {engineName(1u, kSelected, 0u, L"3D")}});
+    pdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(2u, kSelected, 0u, L"3D"), 35.0)}));
+    pdh->memoryArrays.push_back(arrayResult({
+        engineRow(memoryName(kSelected, 0u), 1024.0)}));
+    auto provider = scriptedProvider(
+        {{native(), {adapter(kSelected)}}}, std::move(pdh), view);
+
+    const auto warming = provider->collect(timestamp);
+    requireBatchState(warming, timestamp, Availability::WarmingUp,
+                      Availability::WarmingUp, Availability::Available,
+                      std::nullopt, std::nullopt,
+                      static_cast<double>(8u * kGiB));
+    test::require(view->arrayCounters.empty() && view->closeCount == 0u,
+                  "baseline collection must not attempt or reset on formatted PDH data");
+
+    const auto available = provider->collect(timestamp);
+    requireBatchState(available, timestamp, Availability::Available,
+                      Availability::Available, Availability::Available,
+                      0.35, 1024.0, static_cast<double>(8u * kGiB));
 }
 
 void testRuntimeFailureIsolationCleanupAndRecovery()
@@ -1017,6 +1120,7 @@ void testIdentityTransitionsNoMatchAndCurrentArrayChurn()
 int main()
 {
     testSdkFreeContractsCompile();
+    testDuplicatePciRowsInheritVerifiedDxcoreClassification();
     testEngineInstanceParsing();
     testMemoryInstanceParsing();
     testBusiestEngineAggregation();
@@ -1027,6 +1131,7 @@ int main()
     testDuplicatePciRowsPreferPdhMatchedLuidDeterministically();
     testFormattedArrayTwoCallNegotiation();
     testPersistentQuerySetupWarmingAndRealZero();
+    testFirstCollectIgnoresUnavailableFormattedArrays();
     testRuntimeFailureIsolationCleanupAndRecovery();
     testInventoryAndDxgiTotalFailuresRemainIndependent();
     testDisappearanceClosesAndReturnWarms();

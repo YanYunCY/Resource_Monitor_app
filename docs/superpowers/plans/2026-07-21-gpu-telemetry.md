@@ -356,8 +356,10 @@ git diff --check
 if ($LASTEXITCODE -ne 0) { throw "git diff --check failed" }
 git grep -n -i -E 'kProtocolVersion[[:space:]]*=[[:space:]]*4|protocol([[:space:]-]+version)?[[:space:]-]+`?v?4`?' -- README.md src tests tools
 if ($LASTEXITCODE -ne 1) { throw "protocol-v4 residue scan matched or failed" }
-git grep -n -i -E 'NvAPI|NVML|ADL|D3DKMT|QueryVideoMemoryInfo|CurrentUsage' -- src tests tools
+git grep -n -i -E 'NvAPI|NVML|D3DKMT|QueryVideoMemoryInfo|CurrentUsage' -- src tests tools
 if ($LASTEXITCODE -ne 1) { throw "forbidden GPU backend/source scan matched or failed" }
+git grep -n -i -w 'ADL' -- src tests tools
+if ($LASTEXITCODE -ne 1) { throw "forbidden ADL backend scan matched or failed" }
 git grep -n -E '#[[:space:]]*include[[:space:]]*[<"]windows(\.h)?[>"]' -- src/core src/domain src/presentation
 if ($LASTEXITCODE -ne 1) { throw "platform-boundary scan matched or failed" }
 $a = (Get-FileHash .agents/skills/verify/SKILL.md -Algorithm SHA256).Hash

@@ -21,15 +21,15 @@ Use this recipe after runtime-affecting changes to the native Win32 resource mon
    if ($LASTEXITCODE -ne 0) { throw "Release smoke repetition failed" }
    ```
 
-2. Validate the protocol v4 ABI and case-sensitive presentation grammar offline.
+2. Validate the protocol v5 ABI and case-sensitive presentation grammar offline.
 
    ```powershell
    $abi = powershell -NoProfile -ExecutionPolicy Bypass -File tools/ResourceMonitorSmokeControl.ps1 -Token 1 -Command ValidateAbi
-   if ($LASTEXITCODE -ne 0) { throw "protocol v4 ABI validation failed" }
+   if ($LASTEXITCODE -ne 0) { throw "protocol v5 ABI validation failed" }
    $abi
    ```
 
-   Require protocol 4, SharedStateSize 1088, AbiValid=True, and GrammarValid=True.
+   Require protocol 5, SharedStateSize 1344, AbiValid=True, and GrammarValid=True.
 
 3. Drive the real Release helper recovery flow with absolute deadlines.
 
@@ -113,7 +113,7 @@ Use this recipe after runtime-affecting changes to the native Win32 resource mon
    ```powershell
    cmake --build --preset windows-release --target popup_window_test
    if ($LASTEXITCODE -ne 0) { throw "Release popup capture build failed" }
-   $capture = "build/visual-validation/disk-network-release"
+   $capture = "build/visual-validation/gpu-release"
    New-Item -ItemType Directory -Force $capture | Out-Null
    Get-ChildItem $capture -File | Remove-Item -Force
    $captureProcess = Start-Process "build/windows-release/tests/Release/popup_window_test.exe" -ArgumentList "--capture-dir", (Resolve-Path $capture) -PassThru -WindowStyle Hidden
@@ -160,13 +160,19 @@ Use this recipe after runtime-affecting changes to the native Win32 resource mon
    git diff --check
    if ($LASTEXITCODE -ne 0) { throw "git diff --check failed" }
 
-   rg -ni 'kProtocolVersion\s*=\s*3|protocol(?:[\s-]+version)?[\s-]+`?v?3`?' README.md src tests tools .agents .claude/skills/verify
+   git grep -n -i -E 'kProtocolVersion[[:space:]]*=[[:space:]]*4|protocol([[:space:]-]+version)?[[:space:]-]+`?v?4`?' -- README.md src tests tools
    if ($LASTEXITCODE -ne 1) { throw "obsolete protocol residue scan matched or failed" }
 
-   rg -n 'Qt6|QML|RESOURCE_MONITOR_BUILD_GUI' . -g '!docs/**' -g '!build/**' -g '!.git/**'
+   git grep -n -i -E 'NvAPI|NVML|D3DKMT|QueryVideoMemoryInfo|CurrentUsage' -- src tests tools
+   if ($LASTEXITCODE -ne 1) { throw "forbidden GPU backend/source scan matched or failed" }
+
+   git grep -n -i -w 'ADL' -- src tests tools
+   if ($LASTEXITCODE -ne 1) { throw "forbidden ADL backend scan matched or failed" }
+
+   git grep -n -E 'Qt6|QML|RESOURCE_MONITOR_BUILD_GUI' -- . ':!docs'
    if ($LASTEXITCODE -ne 1) { throw "GUI residue scan matched or failed" }
 
-   rg -n '#\s*include\s*[<"]windows(?:\.h)?[>"]' src/core src/domain src/presentation
+   git grep -n -E '#[[:space:]]*include[[:space:]]*[<"]windows(\.h)?[>"]' -- src/core src/domain src/presentation
    if ($LASTEXITCODE -ne 1) { throw "platform-boundary scan matched or failed" }
 
    $a = (Get-FileHash .agents/skills/verify/SKILL.md -Algorithm SHA256).Hash

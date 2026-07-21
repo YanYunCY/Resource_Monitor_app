@@ -30,11 +30,44 @@ namespace {
 using namespace std::chrono_literals;
 using resource_monitor::win32::smoke::SharedState;
 
-static_assert(resource_monitor::win32::smoke::kProtocolVersion == 4U);
+struct SharedStateV4Prefix final {
+    alignas(4) volatile LONG publicationSequence = 0;
+    std::uint32_t size = sizeof(SharedStateV4Prefix);
+    std::uint32_t version = 4U;
+    std::uint32_t processId = 0U;
+    std::uint32_t trayAdded = 0U;
+    std::uint32_t popupVisible = 0U;
+    std::uint32_t snapshotReady = 0U;
+    std::uint32_t samplingStopped = 0U;
+    std::uint64_t popupHandle = 0U;
+    std::uint64_t samplingGeneration = 0U;
+    std::uint64_t snapshotSequence = 0U;
+    std::uint64_t paintCount = 0U;
+    std::array<wchar_t, 32> cpuUsageValue{};
+    std::array<wchar_t, 32> cpuUsageStatus{};
+    std::array<wchar_t, 32> memoryUsageValue{};
+    std::array<wchar_t, 32> memoryUsageStatus{};
+    std::array<wchar_t, 32> cpuTemperatureValue{};
+    std::array<wchar_t, 32> cpuTemperatureStatus{};
+    std::array<wchar_t, 32> systemDiskCapacityValue{};
+    std::array<wchar_t, 32> systemDiskCapacityStatus{};
+    std::array<wchar_t, 32> diskReadRateValue{};
+    std::array<wchar_t, 32> diskReadRateStatus{};
+    std::array<wchar_t, 32> diskWriteRateValue{};
+    std::array<wchar_t, 32> diskWriteRateStatus{};
+    std::array<wchar_t, 32> networkReceiveRateValue{};
+    std::array<wchar_t, 32> networkReceiveRateStatus{};
+    std::array<wchar_t, 32> networkSendRateValue{};
+    std::array<wchar_t, 32> networkSendRateStatus{};
+};
+
+static_assert(resource_monitor::win32::smoke::kProtocolVersion == 5U);
 static_assert(sizeof(void*) == 8U);
 static_assert(sizeof(wchar_t) == 2U);
 static_assert(std::is_standard_layout_v<SharedState>);
-static_assert(sizeof(SharedState) == 1088U);
+static_assert(std::is_standard_layout_v<SharedStateV4Prefix>);
+static_assert(sizeof(SharedStateV4Prefix) == 1088U);
+static_assert(sizeof(SharedState) == 1344U);
 static_assert(offsetof(SharedState, publicationSequence) == 0U);
 static_assert(offsetof(SharedState, size) == 4U);
 static_assert(offsetof(SharedState, version) == 8U);
@@ -63,6 +96,42 @@ static_assert(offsetof(SharedState, networkReceiveRateValue) == 832U);
 static_assert(offsetof(SharedState, networkReceiveRateStatus) == 896U);
 static_assert(offsetof(SharedState, networkSendRateValue) == 960U);
 static_assert(offsetof(SharedState, networkSendRateStatus) == 1024U);
+static_assert(offsetof(SharedState, gpuUsageValue) == 1088U);
+static_assert(offsetof(SharedState, gpuUsageStatus) == 1152U);
+static_assert(offsetof(SharedState, gpuDedicatedMemoryValue) == 1216U);
+static_assert(offsetof(SharedState, gpuDedicatedMemoryStatus) == 1280U);
+
+#define REQUIRE_V4_PREFIX_OFFSET(field) \
+    static_assert(offsetof(SharedState, field) == offsetof(SharedStateV4Prefix, field))
+REQUIRE_V4_PREFIX_OFFSET(publicationSequence);
+REQUIRE_V4_PREFIX_OFFSET(size);
+REQUIRE_V4_PREFIX_OFFSET(version);
+REQUIRE_V4_PREFIX_OFFSET(processId);
+REQUIRE_V4_PREFIX_OFFSET(trayAdded);
+REQUIRE_V4_PREFIX_OFFSET(popupVisible);
+REQUIRE_V4_PREFIX_OFFSET(snapshotReady);
+REQUIRE_V4_PREFIX_OFFSET(samplingStopped);
+REQUIRE_V4_PREFIX_OFFSET(popupHandle);
+REQUIRE_V4_PREFIX_OFFSET(samplingGeneration);
+REQUIRE_V4_PREFIX_OFFSET(snapshotSequence);
+REQUIRE_V4_PREFIX_OFFSET(paintCount);
+REQUIRE_V4_PREFIX_OFFSET(cpuUsageValue);
+REQUIRE_V4_PREFIX_OFFSET(cpuUsageStatus);
+REQUIRE_V4_PREFIX_OFFSET(memoryUsageValue);
+REQUIRE_V4_PREFIX_OFFSET(memoryUsageStatus);
+REQUIRE_V4_PREFIX_OFFSET(cpuTemperatureValue);
+REQUIRE_V4_PREFIX_OFFSET(cpuTemperatureStatus);
+REQUIRE_V4_PREFIX_OFFSET(systemDiskCapacityValue);
+REQUIRE_V4_PREFIX_OFFSET(systemDiskCapacityStatus);
+REQUIRE_V4_PREFIX_OFFSET(diskReadRateValue);
+REQUIRE_V4_PREFIX_OFFSET(diskReadRateStatus);
+REQUIRE_V4_PREFIX_OFFSET(diskWriteRateValue);
+REQUIRE_V4_PREFIX_OFFSET(diskWriteRateStatus);
+REQUIRE_V4_PREFIX_OFFSET(networkReceiveRateValue);
+REQUIRE_V4_PREFIX_OFFSET(networkReceiveRateStatus);
+REQUIRE_V4_PREFIX_OFFSET(networkSendRateValue);
+REQUIRE_V4_PREFIX_OFFSET(networkSendRateStatus);
+#undef REQUIRE_V4_PREFIX_OFFSET
 
 class Handle final {
 public:
@@ -188,14 +257,18 @@ BOOL CALLBACK findHostWindow(HWND window, LPARAM parameter)
 }
 
 template <typename Predicate>
-bool waitUntil(Predicate predicate, std::chrono::milliseconds timeout)
+bool waitUntil(
+    Predicate predicate,
+    std::chrono::milliseconds timeout,
+    std::chrono::milliseconds pollInterval = 20ms
+)
 {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     do {
         if (predicate()) {
             return true;
         }
-        std::this_thread::sleep_for(20ms);
+        std::this_thread::sleep_for(pollInterval);
     } while (std::chrono::steady_clock::now() < deadline);
     return predicate();
 }
@@ -218,14 +291,20 @@ std::wstring createToken()
     return buffer;
 }
 
-bool sendSmokeMessage(HWND host, UINT message, std::uint32_t cookie, LRESULT& result)
+bool sendSmokeMessage(
+    HWND host,
+    UINT message,
+    std::uint32_t cookie,
+    LRESULT& result,
+    LPARAM parameter = 0
+)
 {
     DWORD_PTR rawResult = 0;
     const LRESULT sent = SendMessageTimeoutW(
         host,
         message,
         cookie,
-        0,
+        parameter,
         SMTO_ABORTIFHUNG | SMTO_BLOCK,
         1000,
         &rawResult
@@ -307,6 +386,32 @@ bool isExplicitUnavailable(std::wstring_view value, std::wstring_view status)
     return value == L"—" && std::ranges::find(statuses, status) != statuses.end();
 }
 
+bool isExplicitGpuUnavailable(std::wstring_view value, std::wstring_view status)
+{
+    return (isExplicitUnavailable(value, status) && status != L"未检测到")
+        || (value == L"—" && status == L"未检测到独立显卡");
+}
+
+bool isLegalGpuUsagePresentation(const SharedState& state)
+{
+    static const std::wregex grammar(LR"(^(0|[1-9][0-9]?|100)%$)");
+    const std::wstring value = textOf(state.gpuUsageValue);
+    const std::wstring status = textOf(state.gpuUsageStatus);
+    return (std::regex_match(value, grammar) && status.empty())
+        || isExplicitGpuUnavailable(value, status);
+}
+
+bool isLegalGpuMemoryPresentation(const SharedState& state)
+{
+    static const std::wregex grammar(
+        LR"(^[0-9]+([.][0-9])? / [0-9]+([.][0-9])? (B|KiB|MiB|GiB|TiB|PiB|EiB)$)"
+    );
+    const std::wstring value = textOf(state.gpuDedicatedMemoryValue);
+    const std::wstring status = textOf(state.gpuDedicatedMemoryStatus);
+    return (std::regex_match(value, grammar) && status.empty())
+        || isExplicitGpuUnavailable(value, status);
+}
+
 bool isLegalCapacityPresentation(const SharedState& state)
 {
     static const std::wregex grammar(
@@ -349,9 +454,21 @@ bool isAtomicRatePair(
         && (leftStatusText.empty() || leftStatusText == rightStatusText);
 }
 
+bool hasLegalGpuTelemetry(const SharedState& state)
+{
+    const bool usageNoGpu = textOf(state.gpuUsageValue) == L"—"
+        && textOf(state.gpuUsageStatus) == L"未检测到独立显卡";
+    const bool memoryNoGpu = textOf(state.gpuDedicatedMemoryValue) == L"—"
+        && textOf(state.gpuDedicatedMemoryStatus) == L"未检测到独立显卡";
+    return usageNoGpu == memoryNoGpu
+        && isLegalGpuUsagePresentation(state)
+        && isLegalGpuMemoryPresentation(state);
+}
+
 bool hasLegalTelemetry(const SharedState& state)
 {
-    return isLegalCapacityPresentation(state)
+    return hasLegalGpuTelemetry(state)
+        && isLegalCapacityPresentation(state)
         && isAtomicRatePair(
             state.diskReadRateValue,
             state.diskReadRateStatus,
@@ -400,7 +517,76 @@ bool hasStoppedDynamicMetrics(const SharedState& state)
         && textOf(state.networkReceiveRateValue) == L"—"
         && textOf(state.networkReceiveRateStatus) == L"采样已停止"
         && textOf(state.networkSendRateValue) == L"—"
-        && textOf(state.networkSendRateStatus) == L"采样已停止";
+        && textOf(state.networkSendRateStatus) == L"采样已停止"
+        && textOf(state.gpuUsageValue) == L"—"
+        && textOf(state.gpuUsageStatus) == L"采样已停止"
+        && textOf(state.gpuDedicatedMemoryValue) == L"—"
+        && textOf(state.gpuDedicatedMemoryStatus) == L"采样已停止";
+}
+
+struct GpuDisplayBuffers final {
+    std::array<wchar_t, resource_monitor::win32::smoke::kMetricTextLength> usageValue;
+    std::array<wchar_t, resource_monitor::win32::smoke::kMetricTextLength> usageStatus;
+    std::array<wchar_t, resource_monitor::win32::smoke::kMetricTextLength> memoryValue;
+    std::array<wchar_t, resource_monitor::win32::smoke::kMetricTextLength> memoryStatus;
+
+    bool operator==(const GpuDisplayBuffers&) const = default;
+};
+
+GpuDisplayBuffers gpuDisplayBuffers(const SharedState& state)
+{
+    return {
+        state.gpuUsageValue,
+        state.gpuUsageStatus,
+        state.gpuDedicatedMemoryValue,
+        state.gpuDedicatedMemoryStatus,
+    };
+}
+
+void testGpuPresentationGrammar()
+{
+    SharedState state;
+    const auto setGpu = [&](std::wstring_view usage, std::wstring_view usageStatus,
+                            std::wstring_view memory, std::wstring_view memoryStatus) {
+        resource_monitor::win32::smoke::copyMetricText(usage, state.gpuUsageValue);
+        resource_monitor::win32::smoke::copyMetricText(usageStatus, state.gpuUsageStatus);
+        resource_monitor::win32::smoke::copyMetricText(
+            memory, state.gpuDedicatedMemoryValue);
+        resource_monitor::win32::smoke::copyMetricText(
+            memoryStatus, state.gpuDedicatedMemoryStatus);
+    };
+
+    setGpu(L"0%", L"", L"0 / 8 GiB", L"");
+    test::require(isLegalGpuUsagePresentation(state)
+                      && isLegalGpuMemoryPresentation(state),
+                  "real-zero GPU presentations must be legal");
+    setGpu(L"100%", L"", L"1023.9 / 1023.9 GiB", L"");
+    test::require(isLegalGpuUsagePresentation(state)
+                      && isLegalGpuMemoryPresentation(state),
+                  "maximum legal GPU presentations must pass their grammar");
+    setGpu(L"—", L"未检测到独立显卡", L"—", L"未检测到独立显卡");
+    test::require(isLegalGpuUsagePresentation(state)
+                      && isLegalGpuMemoryPresentation(state),
+                  "the exact no-dGPU presentation must be legal");
+    setGpu(L"—", L"未检测到", L"—", L"未检测到");
+    test::require(!isLegalGpuUsagePresentation(state)
+                      && !isLegalGpuMemoryPresentation(state),
+                  "generic NotPresent text must not pass for discrete-GPU fields");
+    setGpu(L"—", L"未检测到独立显卡", L"0 / 8 GiB", L"");
+    test::require(!hasLegalGpuTelemetry(state),
+                  "no-dGPU status must be exact and atomic across both GPU pairs");
+
+    for (const std::wstring_view invalid : {L"-1%", L"101%", L"NaN%"}) {
+        setGpu(invalid, L"", L"0 / 8 GiB", L"");
+        test::require(!isLegalGpuUsagePresentation(state),
+                      "negative, NaN, and over-100 GPU text must be rejected");
+    }
+    for (const std::wstring_view invalid : {
+             L"-1 / 8 GiB", L"NaN / 8 GiB", L"9 / -8 GiB"}) {
+        setGpu(L"0%", L"", invalid, L"");
+        test::require(!isLegalGpuMemoryPresentation(state),
+                      "negative and NaN GPU capacity text must be rejected");
+    }
 }
 
 void testDisplayMetricPublicationMapping()
@@ -414,6 +600,8 @@ void testDisplayMetricPublicationMapping()
     display.diskWriteRate = {L"disk-write-value", L"disk-write-status"};
     display.networkReceiveRate = {L"network-receive-value", L"network-receive-status"};
     display.networkSendRate = {L"network-send-value", L"network-send-status"};
+    display.gpuUsage = {L"gpu-usage-value", L"gpu-usage-status"};
+    display.gpuDedicatedMemory = {L"gpu-memory-value", L"gpu-memory-status"};
 
     SharedState state;
     resource_monitor::win32::smoke::copyDisplayMetrics(display, state);
@@ -432,7 +620,11 @@ void testDisplayMetricPublicationMapping()
                       && textOf(state.networkReceiveRateValue) == L"network-receive-value"
                       && textOf(state.networkReceiveRateStatus) == L"network-receive-status"
                       && textOf(state.networkSendRateValue) == L"network-send-value"
-                      && textOf(state.networkSendRateStatus) == L"network-send-status",
+                      && textOf(state.networkSendRateStatus) == L"network-send-status"
+                      && textOf(state.gpuUsageValue) == L"gpu-usage-value"
+                      && textOf(state.gpuUsageStatus) == L"gpu-usage-status"
+                      && textOf(state.gpuDedicatedMemoryValue) == L"gpu-memory-value"
+                      && textOf(state.gpuDedicatedMemoryStatus) == L"gpu-memory-status",
                   "production display publication must preserve every unique field mapping");
 }
 
@@ -443,6 +635,7 @@ int wmain()
     using namespace resource_monitor::win32;
 
     testDisplayMetricPublicationMapping();
+    testGpuPresentationGrammar();
 
     test::require(smoke::parseCommandLine(L"").status == smoke::ParseStatus::Disabled,
                   "normal startup must leave smoke protocol disabled");
@@ -547,7 +740,16 @@ int wmain()
     test::require(textOf(state.cpuTemperatureStatus) == L"不支持",
                   "unsupported temperature must retain its explicit status");
     test::require(hasLegalTelemetry(state),
-                  "capacity, disk pair, and network pair must publish legal presentations");
+                  "GPU, capacity, disk, and network fields must publish legal presentations");
+
+    const GpuDisplayBuffers beforeWrongQuery = gpuDisplayBuffers(state);
+    test::require(sendSmokeMessage(host, smoke::kQueryMessage, wrongCookie, messageResult)
+                      && messageResult == 0,
+                  "wrong-cookie query must remain rejected after GPU publication");
+    SharedState afterWrongQuery{};
+    test::require(mapped.read(afterWrongQuery)
+                      && gpuDisplayBuffers(afterWrongQuery) == beforeWrongQuery,
+                  "wrong-cookie query must leave all GPU buffers byte-identical");
 
     test::require(sendSmokeMessage(host, smoke::kToggleMessage, cookie, messageResult)
                       && messageResult == TRUE,
@@ -631,9 +833,14 @@ int wmain()
                       messageResult)
                       && messageResult == FALSE,
                   "an external wakeup without pending failure truth must be ignored");
+    const GpuDisplayBuffers beforeWrongFault = gpuDisplayBuffers(state);
     test::require(sendSmokeMessage(host, smoke::kFaultMessage, wrongCookie, messageResult)
                       && messageResult == FALSE,
                   "wrong-cookie sampling fault must be rejected");
+    SharedState afterWrongFault{};
+    test::require(mapped.read(afterWrongFault)
+                      && gpuDisplayBuffers(afterWrongFault) == beforeWrongFault,
+                  "wrong-cookie fault must leave all GPU buffers byte-identical");
     test::require(waitUntil([&] {
         return mapped.read(state)
             && state.samplingGeneration == runningGeneration
@@ -684,6 +891,7 @@ int wmain()
             && state.paintCount > stoppedPaintCount;
     }, 3s), "stopped popup must remain paintable");
 
+    const GpuDisplayBuffers beforeWrongRestart = gpuDisplayBuffers(state);
     test::require(sendSmokeMessage(host, smoke::kRestartMessage, wrongCookie, messageResult)
                       && messageResult == FALSE,
                   "wrong-cookie restart must be rejected");
@@ -692,8 +900,19 @@ int wmain()
     test::require(mapped.read(state)
                       && state.samplingGeneration == runningGeneration
                       && state.samplingStopped != 0U
-                      && state.snapshotSequence == stoppedSequence,
+                      && state.snapshotSequence == stoppedSequence
+                      && gpuDisplayBuffers(state) == beforeWrongRestart,
                   "wrong-cookie restart must not change stopped sampling state");
+
+    LRESULT stoppedTimestamp = 0;
+    test::require(sendSmokeMessage(
+                      host,
+                      smoke::kSnapshotTimestampMessage,
+                      cookie,
+                      stoppedTimestamp,
+                      static_cast<LPARAM>(stoppedSequence))
+                      && stoppedTimestamp != 0,
+                  "stopped state must retain the timestamp of its last real Snapshot");
 
     test::require(sendSmokeMessage(host, smoke::kRestartMessage, cookie, messageResult)
                       && messageResult == TRUE,
@@ -703,10 +922,25 @@ int wmain()
             && state.samplingGeneration != 0U
             && state.samplingGeneration != runningGeneration
             && state.samplingStopped == 0U
-            && state.popupVisible != 0U;
-    }, 2800ms), "restart must publish its first fresh foreground snapshot");
+            && state.popupVisible != 0U
+            && state.snapshotReady != 0U
+            && state.snapshotSequence == 0U;
+    }, 2800ms, 1ms),
+                  "restart must expose the sequence-zero fresh foreground snapshot");
     test::require(isLegalCpuPresentation(state),
                   "restarted CPU must publish a legal fresh presentation");
+    test::require(state.snapshotSequence == 0U,
+                  "the first Snapshot of a restarted generation must have sequence zero");
+    LRESULT restartedTimestamp = 0;
+    test::require(sendSmokeMessage(
+                      host,
+                      smoke::kSnapshotTimestampMessage,
+                      cookie,
+                      restartedTimestamp,
+                      static_cast<LPARAM>(state.snapshotSequence))
+                      && restartedTimestamp != 0
+                      && restartedTimestamp != stoppedTimestamp,
+                  "restart must expose a timestamp owned by its first new-generation Snapshot");
     test::require(isLegalMemoryPresentation(state),
                   "restarted memory must publish a legal fresh presentation");
     test::require(textOf(state.cpuTemperatureValue) == L"—"
@@ -714,6 +948,20 @@ int wmain()
                   "restart first frame must preserve temperature capability status");
     test::require(isLegalCapacityPresentation(state),
                   "restart first frame must publish legal system-disk capacity");
+    const bool noDiscreteGpu = textOf(state.gpuUsageValue) == L"—"
+        && textOf(state.gpuUsageStatus) == L"未检测到独立显卡";
+    if (noDiscreteGpu) {
+        test::require(textOf(state.gpuDedicatedMemoryValue) == L"—"
+                          && textOf(state.gpuDedicatedMemoryStatus)
+                              == L"未检测到独立显卡",
+                      "no-dGPU restart must publish both exact GPU NotPresent pairs");
+    } else {
+        test::require(textOf(state.gpuUsageValue) == L"—"
+                          && textOf(state.gpuUsageStatus) == L"正在准备",
+                      "dGPU restart must warm usage instead of carrying availability");
+        test::require(isLegalGpuMemoryPresentation(state),
+                      "dGPU restart must publish a legal fresh dedicated-memory pair");
+    }
     test::require(isFirstFreshRatePair(
                       state.diskReadRateValue,
                       state.diskReadRateStatus,
