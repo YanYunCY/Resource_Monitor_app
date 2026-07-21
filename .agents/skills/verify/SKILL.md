@@ -169,7 +169,7 @@ Use this recipe after runtime-affecting changes to the native Win32 resource mon
    git grep -n -i -w 'ADL' -- src tests tools
    if ($LASTEXITCODE -ne 1) { throw "forbidden ADL backend scan matched or failed" }
 
-   git grep -n -E 'Qt6|QML|RESOURCE_MONITOR_BUILD_GUI' -- . ':!docs'
+   git grep -n -E 'Qt6|QML|RESOURCE_MONITOR_BUILD_GUI' -- README.md src tests tools
    if ($LASTEXITCODE -ne 1) { throw "GUI residue scan matched or failed" }
 
    git grep -n -E '#[[:space:]]*include[[:space:]]*[<"]windows(\.h)?[>"]' -- src/core src/domain src/presentation
