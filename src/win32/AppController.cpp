@@ -127,7 +127,8 @@ bool AppController::startSampling(bool foreground) noexcept
                 std::make_unique<GetSystemTimesGateway>(),
                 std::make_unique<GlobalMemoryStatusGateway>(),
                 std::make_unique<WindowsDiskMetricProvider>(),
-                std::make_unique<WindowsNetworkMetricProvider>()
+                std::make_unique<WindowsNetworkMetricProvider>(),
+                std::make_unique<WindowsGpuMetricProvider>()
             ),
             SamplingIntervals{
                 std::chrono::milliseconds(1000),

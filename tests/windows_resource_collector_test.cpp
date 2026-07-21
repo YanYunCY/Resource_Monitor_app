@@ -1,5 +1,6 @@
 #include "win32/WindowsResourceCollector.h"
 #include "win32/WindowsDiskMetricProvider.h"
+#include "win32/WindowsGpuMetricProvider.h"
 #include "win32/WindowsNetworkMetricProvider.h"
 #include "TestSupport.h"
 
@@ -88,6 +89,16 @@ struct NetworkProviderResult final {
     Availability availability = Availability::Available;
     double receiveRate = 30.0;
     double sendRate = 40.0;
+};
+
+struct GpuProviderResult final {
+    Availability inventoryAvailability = Availability::Available;
+    Availability usageAvailability = Availability::Available;
+    Availability usedAvailability = Availability::Available;
+    Availability totalAvailability = Availability::Available;
+    double usage = 0.5;
+    double usedBytes = 2048.0;
+    double totalBytes = 8192.0;
 };
 
 NativeMetricCategory nativeCategory(Availability availability)
@@ -193,6 +204,42 @@ private:
     std::size_t next_ = 0;
 };
 
+class ScriptedGpuMetricProvider final : public IGpuMetricProvider {
+public:
+    explicit ScriptedGpuMetricProvider(std::vector<GpuProviderResult> results)
+        : results_(std::move(results))
+    {
+    }
+
+    GpuMetricBatch collect(Snapshot::Timestamp timestamp) override
+    {
+        test::require(!results_.empty(), "GPU provider script must not be empty");
+        timestamps.push_back(timestamp);
+        const auto& result = results_[(std::min)(next_, results_.size() - 1u)];
+        ++next_;
+        return {
+            scriptedMetric(MetricKey::GpuUsage, Unit::Ratio,
+                           "windows.pdh.gpu_engine", timestamp,
+                           result.usageAvailability, result.usage),
+            scriptedMetric(MetricKey::GpuDedicatedMemoryUsedBytes, Unit::Bytes,
+                           "windows.pdh.gpu_adapter_memory", timestamp,
+                           result.usedAvailability, result.usedBytes),
+            scriptedMetric(MetricKey::GpuDedicatedMemoryTotalBytes, Unit::Bytes,
+                           "windows.dxgi", timestamp,
+                           result.totalAvailability, result.totalBytes),
+            {nativeCategory(result.inventoryAvailability), 301u},
+            {nativeCategory(result.usageAvailability), 302u},
+            {nativeCategory(result.usedAvailability), 303u},
+        };
+    }
+
+    std::vector<Snapshot::Timestamp> timestamps;
+
+private:
+    std::vector<GpuProviderResult> results_;
+    std::size_t next_ = 0;
+};
+
 class ThrowingDiskMetricProvider final : public IDiskMetricProvider {
 public:
     DiskMetricBatch collect(Snapshot::Timestamp) override
@@ -209,6 +256,14 @@ public:
     }
 };
 
+class ThrowingGpuMetricProvider final : public IGpuMetricProvider {
+public:
+    GpuMetricBatch collect(Snapshot::Timestamp) override
+    {
+        throw std::runtime_error("GPU provider programming failure");
+    }
+};
+
 const MetricSample& metric(const Snapshot& snapshot, MetricKey key)
 {
     const auto found = std::ranges::find_if(snapshot.metrics(), [key](const MetricSample& sample) {
@@ -222,14 +277,16 @@ WindowsResourceCollector collectorFor(
     std::vector<CpuReadResult> cpuResults,
     std::vector<MemoryReadResult> memoryResults,
     std::vector<DiskProviderResult> diskResults = {{}},
-    std::vector<NetworkProviderResult> networkResults = {{}}
+    std::vector<NetworkProviderResult> networkResults = {{}},
+    std::vector<GpuProviderResult> gpuResults = {{}}
 )
 {
     return WindowsResourceCollector(
         std::make_unique<ScriptedSystemTimesGateway>(std::move(cpuResults)),
         std::make_unique<ScriptedMemoryStatusGateway>(std::move(memoryResults)),
         std::make_unique<ScriptedDiskMetricProvider>(std::move(diskResults)),
-        std::make_unique<ScriptedNetworkMetricProvider>(std::move(networkResults))
+        std::make_unique<ScriptedNetworkMetricProvider>(std::move(networkResults)),
+        std::make_unique<ScriptedGpuMetricProvider>(std::move(gpuResults))
     );
 }
 
@@ -279,31 +336,36 @@ void requireAvailability(
     }
 }
 
-void testNineMetricCompositionContract()
+void testTwelveMetricCompositionContract()
 {
     auto disk = std::make_unique<ScriptedDiskMetricProvider>(
         std::vector<DiskProviderResult>{{}});
     auto network = std::make_unique<ScriptedNetworkMetricProvider>(
         std::vector<NetworkProviderResult>{{}});
+    auto gpu = std::make_unique<ScriptedGpuMetricProvider>(
+        std::vector<GpuProviderResult>{{}});
     auto* diskView = disk.get();
     auto* networkView = network.get();
+    auto* gpuView = gpu.get();
     WindowsResourceCollector collector(
         std::make_unique<ScriptedSystemTimesGateway>(
             std::vector<CpuReadResult>{{true, {100, 200, 300}}}),
         std::make_unique<ScriptedMemoryStatusGateway>(
             std::vector<MemoryReadResult>{{true, {1000, 250}}}),
         std::move(disk),
-        std::move(network)
+        std::move(network),
+        std::move(gpu)
     );
 
     const auto snapshot = collector.collect();
     test::require(snapshot.sequence() == 0u,
                   "composed snapshot sequence must remain CPU-owned");
-    test::require(snapshot.metrics().size() == 9u,
-                  "resource collector must publish exactly nine metrics");
+    test::require(snapshot.metrics().size() == 12u,
+                  "resource collector must publish exactly twelve metrics");
     test::require(diskView->timestamps == std::vector{snapshot.timestamp()}
-                      && networkView->timestamps == std::vector{snapshot.timestamp()},
-                  "disk and network providers must receive the CPU snapshot timestamp");
+                      && networkView->timestamps == std::vector{snapshot.timestamp()}
+                      && gpuView->timestamps == std::vector{snapshot.timestamp()},
+                  "disk, network, and GPU providers must receive the CPU timestamp");
 
     struct MetricContract final {
         MetricKey key;
@@ -327,6 +389,12 @@ void testNineMetricCompositionContract()
                        "windows.get_if_table2"},
         MetricContract{MetricKey::NetworkSendBytesPerSecond, Unit::BytesPerSecond,
                        "windows.get_if_table2"},
+        MetricContract{MetricKey::GpuUsage, Unit::Ratio,
+                       "windows.pdh.gpu_engine"},
+        MetricContract{MetricKey::GpuDedicatedMemoryUsedBytes, Unit::Bytes,
+                       "windows.pdh.gpu_adapter_memory"},
+        MetricContract{MetricKey::GpuDedicatedMemoryTotalBytes, Unit::Bytes,
+                       "windows.dxgi"},
     };
     for (std::size_t index = 0; index < contracts.size(); ++index) {
         const auto& sample = snapshot.metrics()[index];
@@ -335,11 +403,11 @@ void testNineMetricCompositionContract()
                           && sample.source() == contract.source,
                       "metric order, key, unit, and source must remain stable");
         test::require(sample.timestamp() == snapshot.timestamp(),
-                      "all nine metrics must use the CPU snapshot timestamp");
+                      "all twelve metrics must use the CPU snapshot timestamp");
     }
 }
 
-void testFiveSourceGroupsRemainIndependent()
+void testSixSourceGroupsRemainIndependent()
 {
     auto collector = collectorFor(
         {
@@ -363,6 +431,17 @@ void testFiveSourceGroupsRemainIndependent()
             {Availability::WarmingUp}, {Availability::Available},
             {Availability::Available}, {Availability::Available},
             {Availability::PermissionDenied},
+        },
+        {
+            {Availability::Available, Availability::WarmingUp,
+             Availability::WarmingUp, Availability::Available},
+            {Availability::PermissionDenied, Availability::PermissionDenied,
+             Availability::PermissionDenied, Availability::PermissionDenied},
+            {Availability::Available, Availability::PermissionDenied,
+             Availability::Available, Availability::Available},
+            {Availability::Available, Availability::Available,
+             Availability::TemporarilyUnavailable, Availability::Available},
+            {},
         }
     );
 
@@ -381,6 +460,11 @@ void testFiveSourceGroupsRemainIndependent()
                         Availability::WarmingUp);
     requireAvailability(first, MetricKey::NetworkSendBytesPerSecond,
                         Availability::WarmingUp);
+    requireAvailability(first, MetricKey::GpuUsage, Availability::WarmingUp);
+    requireAvailability(first, MetricKey::GpuDedicatedMemoryUsedBytes,
+                        Availability::WarmingUp);
+    requireAvailability(first, MetricKey::GpuDedicatedMemoryTotalBytes,
+                        Availability::Available, 8192.0);
 
     const auto memoryFailure = collector.collect();
     requireAvailability(memoryFailure, MetricKey::CpuUsage,
@@ -396,6 +480,10 @@ void testFiveSourceGroupsRemainIndependent()
                         Availability::Available, 30.0);
     requireAvailability(memoryFailure, MetricKey::NetworkSendBytesPerSecond,
                         Availability::Available, 40.0);
+    requireAvailability(memoryFailure, MetricKey::GpuUsage,
+                        Availability::PermissionDenied);
+    requireAvailability(memoryFailure, MetricKey::GpuDedicatedMemoryUsedBytes,
+                        Availability::PermissionDenied);
 
     const auto capacityFailure = collector.collect();
     requireAvailability(capacityFailure, MetricKey::CpuUsage,
@@ -413,6 +501,12 @@ void testFiveSourceGroupsRemainIndependent()
                         Availability::Available, 30.0);
     requireAvailability(capacityFailure, MetricKey::NetworkSendBytesPerSecond,
                         Availability::Available, 40.0);
+    requireAvailability(capacityFailure, MetricKey::GpuUsage,
+                        Availability::PermissionDenied);
+    requireAvailability(capacityFailure, MetricKey::GpuDedicatedMemoryUsedBytes,
+                        Availability::Available, 2048.0);
+    requireAvailability(capacityFailure, MetricKey::GpuDedicatedMemoryTotalBytes,
+                        Availability::Available, 8192.0);
 
     const auto diskPairFailure = collector.collect();
     requireAvailability(diskPairFailure, MetricKey::CpuUsage,
@@ -430,6 +524,12 @@ void testFiveSourceGroupsRemainIndependent()
                         Availability::Available, 30.0);
     requireAvailability(diskPairFailure, MetricKey::NetworkSendBytesPerSecond,
                         Availability::Available, 40.0);
+    requireAvailability(diskPairFailure, MetricKey::GpuUsage,
+                        Availability::Available, 0.5);
+    requireAvailability(diskPairFailure, MetricKey::GpuDedicatedMemoryUsedBytes,
+                        Availability::TemporarilyUnavailable);
+    requireAvailability(diskPairFailure, MetricKey::GpuDedicatedMemoryTotalBytes,
+                        Availability::Available, 8192.0);
 
     const auto networkPairFailure = collector.collect();
     requireAvailability(networkPairFailure, MetricKey::CpuUsage,
@@ -447,6 +547,10 @@ void testFiveSourceGroupsRemainIndependent()
                         Availability::PermissionDenied);
     requireAvailability(networkPairFailure, MetricKey::NetworkSendBytesPerSecond,
                         Availability::PermissionDenied);
+    requireAvailability(networkPairFailure, MetricKey::GpuUsage,
+                        Availability::Available, 0.5);
+    requireAvailability(networkPairFailure, MetricKey::GpuDedicatedMemoryUsedBytes,
+                        Availability::Available, 2048.0);
 }
 
 void testNullDependenciesAreRejected()
@@ -455,11 +559,13 @@ void testNullDependenciesAreRejected()
         std::unique_ptr<ISystemTimesGateway> cpu,
         std::unique_ptr<IMemoryStatusGateway> memory,
         std::unique_ptr<IDiskMetricProvider> disk,
-        std::unique_ptr<INetworkMetricProvider> network
+        std::unique_ptr<INetworkMetricProvider> network,
+        std::unique_ptr<IGpuMetricProvider> gpu
     ) {
         try {
             WindowsResourceCollector collector(
-                std::move(cpu), std::move(memory), std::move(disk), std::move(network));
+                std::move(cpu), std::move(memory), std::move(disk),
+                std::move(network), std::move(gpu));
         } catch (const std::invalid_argument&) {
             return true;
         }
@@ -481,15 +587,21 @@ void testNullDependenciesAreRejected()
         return std::make_unique<ScriptedNetworkMetricProvider>(
             std::vector<NetworkProviderResult>{{}});
     };
+    const auto gpu = [] {
+        return std::make_unique<ScriptedGpuMetricProvider>(
+            std::vector<GpuProviderResult>{{}});
+    };
 
-    test::require(rejects(nullptr, memory(), disk(), network()),
+    test::require(rejects(nullptr, memory(), disk(), network(), gpu()),
                   "resource collector must reject a null CPU gateway");
-    test::require(rejects(cpu(), nullptr, disk(), network()),
+    test::require(rejects(cpu(), nullptr, disk(), network(), gpu()),
                   "resource collector must reject a null memory gateway");
-    test::require(rejects(cpu(), memory(), nullptr, network()),
+    test::require(rejects(cpu(), memory(), nullptr, network(), gpu()),
                   "resource collector must reject a null disk provider");
-    test::require(rejects(cpu(), memory(), disk(), nullptr),
+    test::require(rejects(cpu(), memory(), disk(), nullptr, gpu()),
                   "resource collector must reject a null network provider");
+    test::require(rejects(cpu(), memory(), disk(), network(), nullptr),
+                  "resource collector must reject a null GPU provider");
 }
 
 void testProviderProgrammingFailuresEscapeWithoutPartialSnapshot()
@@ -503,7 +615,9 @@ void testProviderProgrammingFailuresEscapeWithoutPartialSnapshot()
         std::make_unique<ScriptedMemoryStatusGateway>(
             std::vector<MemoryReadResult>{{true, {100, 50}}}),
         std::make_unique<ThrowingDiskMetricProvider>(),
-        std::move(network)
+        std::move(network),
+        std::make_unique<ScriptedGpuMetricProvider>(
+            std::vector<GpuProviderResult>{{}})
     );
     bool sawAllocationFailure = false;
     try {
@@ -523,7 +637,9 @@ void testProviderProgrammingFailuresEscapeWithoutPartialSnapshot()
         std::make_unique<ScriptedMemoryStatusGateway>(
             std::vector<MemoryReadResult>{{true, {100, 50}}}),
         std::move(disk),
-        std::make_unique<ThrowingNetworkMetricProvider>()
+        std::make_unique<ThrowingNetworkMetricProvider>(),
+        std::make_unique<ScriptedGpuMetricProvider>(
+            std::vector<GpuProviderResult>{{}})
     );
     bool sawNetworkFailure = false;
     try {
@@ -533,6 +649,27 @@ void testProviderProgrammingFailuresEscapeWithoutPartialSnapshot()
     }
     test::require(sawNetworkFailure && diskView->timestamps.size() == 1u,
                   "network programming failure must escape without returning a Snapshot");
+
+    auto gpuDisk = std::make_unique<ScriptedDiskMetricProvider>(
+        std::vector<DiskProviderResult>{{}});
+    auto gpuNetwork = std::make_unique<ScriptedNetworkMetricProvider>(
+        std::vector<NetworkProviderResult>{{}});
+    WindowsResourceCollector gpuThrows(
+        std::make_unique<ScriptedSystemTimesGateway>(
+            std::vector<CpuReadResult>{{true, {100, 200, 300}}}),
+        std::make_unique<ScriptedMemoryStatusGateway>(
+            std::vector<MemoryReadResult>{{true, {100, 50}}}),
+        std::move(gpuDisk), std::move(gpuNetwork),
+        std::make_unique<ThrowingGpuMetricProvider>());
+    bool sawGpuFailure = false;
+    try {
+        (void)gpuThrows.collect();
+    } catch (const std::runtime_error& error) {
+        sawGpuFailure = std::string_view(error.what())
+            == "GPU provider programming failure";
+    }
+    test::require(sawGpuFailure,
+                  "GPU programming failure may escape without returning a partial Snapshot");
 }
 
 void testFreshCollectorResetsSequenceAndProviderScripts()
@@ -545,7 +682,12 @@ void testFreshCollectorResetsSequenceAndProviderScripts()
                 {Availability::Available, Availability::WarmingUp},
                 {Availability::Available, Availability::Available},
             },
-            {{Availability::WarmingUp}, {Availability::Available}}
+            {{Availability::WarmingUp}, {Availability::Available}},
+            {
+                {Availability::Available, Availability::WarmingUp,
+                 Availability::WarmingUp, Availability::Available},
+                {},
+            }
         );
     };
 
@@ -560,6 +702,8 @@ void testFreshCollectorResetsSequenceAndProviderScripts()
                         Availability::Available, 10.0);
     requireAvailability(firstAvailable, MetricKey::NetworkReceiveBytesPerSecond,
                         Availability::Available, 30.0);
+    requireAvailability(firstAvailable, MetricKey::GpuUsage,
+                        Availability::Available, 0.5);
 
     auto freshCollector = makeCollector();
     const auto freshWarm = freshCollector.collect();
@@ -569,6 +713,10 @@ void testFreshCollectorResetsSequenceAndProviderScripts()
     requireAvailability(freshWarm, MetricKey::DiskReadBytesPerSecond,
                         Availability::WarmingUp);
     requireAvailability(freshWarm, MetricKey::NetworkReceiveBytesPerSecond,
+                        Availability::WarmingUp);
+    requireAvailability(freshWarm, MetricKey::GpuUsage,
+                        Availability::WarmingUp);
+    requireAvailability(freshWarm, MetricKey::GpuDedicatedMemoryUsedBytes,
                         Availability::WarmingUp);
 }
 
@@ -666,8 +814,8 @@ void testCpuFailureDoesNotSuppressMemory()
 
 int main()
 {
-    testNineMetricCompositionContract();
-    testFiveSourceGroupsRemainIndependent();
+    testTwelveMetricCompositionContract();
+    testSixSourceGroupsRemainIndependent();
     testFreshCollectorResetsSequenceAndProviderScripts();
     testNullDependenciesAreRejected();
     testProviderProgrammingFailuresEscapeWithoutPartialSnapshot();

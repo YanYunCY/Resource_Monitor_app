@@ -88,6 +88,8 @@ if(WIN32)
             ResourceMonitor::Core
             d2d1
             dwrite
+            dxcore
+            dxgi
             gdi32
             iphlpapi
             pdh

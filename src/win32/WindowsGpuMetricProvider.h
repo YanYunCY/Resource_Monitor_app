@@ -15,6 +15,8 @@ namespace resource_monitor::win32 {
 
 inline constexpr std::uint32_t kGpuPdhCStatusValidData = 0x00000000u;
 inline constexpr std::uint32_t kGpuPdhCStatusNewData = 0x00000001u;
+inline constexpr std::uint32_t kGpuPdhMoreData = 0x800007D2u;
+inline constexpr std::uint32_t kGpuPdhInvalidData = 0xC0000BC6u;
 
 struct GpuLuid final {
     std::uint32_t highPart = 0;
@@ -127,6 +129,53 @@ public:
     virtual void closeQuery(GpuPdhQueryHandle query) noexcept = 0;
 };
 
+class IGpuPdhFormattedArrayGateway {
+public:
+    virtual ~IGpuPdhFormattedArrayGateway() = default;
+    [[nodiscard]] virtual NativeMetricStatus querySize(
+        GpuPdhCounterHandle counter,
+        std::uint32_t& bufferBytes,
+        std::uint32_t& itemCount
+    ) = 0;
+    [[nodiscard]] virtual GpuPdhArrayResult fill(
+        GpuPdhCounterHandle counter,
+        std::uint32_t bufferBytes,
+        std::uint32_t itemCount
+    ) = 0;
+};
+
+class Win32GpuPdhApi final : public IGpuPdhApi {
+public:
+    Win32GpuPdhApi();
+    explicit Win32GpuPdhApi(
+        std::unique_ptr<IGpuPdhFormattedArrayGateway> formattedArrayGateway
+    );
+
+    [[nodiscard]] NativeMetricStatus openQuery(
+        GpuPdhQueryHandle& query
+    ) override;
+    [[nodiscard]] NativeMetricStatus addEnglishCounter(
+        GpuPdhQueryHandle query,
+        std::wstring_view path,
+        GpuPdhCounterHandle& counter
+    ) override;
+    [[nodiscard]] NativeMetricStatus collect(
+        GpuPdhQueryHandle query
+    ) override;
+    [[nodiscard]] GpuPdhArrayResult formattedCounterArray(
+        GpuPdhCounterHandle counter
+    ) override;
+    void closeQuery(GpuPdhQueryHandle query) noexcept override;
+
+private:
+    std::unique_ptr<IGpuPdhFormattedArrayGateway> formattedArrayGateway_;
+};
+
+class Win32GpuAdapterGateway final : public IGpuAdapterGateway {
+public:
+    [[nodiscard]] GpuAdapterInventoryResult enumerateAdapters() override;
+};
+
 class IGpuMetricProvider {
 public:
     virtual ~IGpuMetricProvider() = default;
@@ -135,6 +184,7 @@ public:
 
 class WindowsGpuMetricProvider final : public IGpuMetricProvider {
 public:
+    WindowsGpuMetricProvider();
     WindowsGpuMetricProvider(
         std::unique_ptr<IGpuAdapterGateway> adapterGateway,
         std::unique_ptr<IGpuPdhApi> pdhApi

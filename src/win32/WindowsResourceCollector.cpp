@@ -63,14 +63,17 @@ WindowsResourceCollector::WindowsResourceCollector(
     std::unique_ptr<ISystemTimesGateway> systemTimesGateway,
     std::unique_ptr<IMemoryStatusGateway> memoryStatusGateway,
     std::unique_ptr<IDiskMetricProvider> diskMetricProvider,
-    std::unique_ptr<INetworkMetricProvider> networkMetricProvider
+    std::unique_ptr<INetworkMetricProvider> networkMetricProvider,
+    std::unique_ptr<IGpuMetricProvider> gpuMetricProvider
 )
     : cpuCollector_(std::move(systemTimesGateway)),
       memoryStatusGateway_(std::move(memoryStatusGateway)),
       diskMetricProvider_(std::move(diskMetricProvider)),
-      networkMetricProvider_(std::move(networkMetricProvider))
+      networkMetricProvider_(std::move(networkMetricProvider)),
+      gpuMetricProvider_(std::move(gpuMetricProvider))
 {
-    if (!memoryStatusGateway_ || !diskMetricProvider_ || !networkMetricProvider_) {
+    if (!memoryStatusGateway_ || !diskMetricProvider_ || !networkMetricProvider_
+        || !gpuMetricProvider_) {
         throw std::invalid_argument("WindowsResourceCollector requires all metric providers");
     }
 }
@@ -80,8 +83,9 @@ Snapshot WindowsResourceCollector::collect()
     const Snapshot cpuSnapshot = cpuCollector_.collect();
     DiskMetricBatch disk = diskMetricProvider_->collect(cpuSnapshot.timestamp());
     NetworkMetricBatch network = networkMetricProvider_->collect(cpuSnapshot.timestamp());
+    GpuMetricBatch gpu = gpuMetricProvider_->collect(cpuSnapshot.timestamp());
     std::vector<MetricSample> metrics;
-    metrics.reserve(9U);
+    metrics.reserve(12U);
     metrics.insert(
         metrics.end(),
         cpuSnapshot.metrics().begin(),
@@ -95,6 +99,9 @@ Snapshot WindowsResourceCollector::collect()
     );
     metrics.push_back(std::move(network.receive));
     metrics.push_back(std::move(network.send));
+    metrics.push_back(std::move(gpu.usage));
+    metrics.push_back(std::move(gpu.dedicatedMemoryUsed));
+    metrics.push_back(std::move(gpu.dedicatedMemoryTotal));
     return Snapshot(cpuSnapshot.sequence(), cpuSnapshot.timestamp(), std::move(metrics));
 }
 

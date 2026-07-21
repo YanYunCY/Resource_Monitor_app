@@ -4,9 +4,14 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
 #include <limits>
+#include <memory>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -16,6 +21,16 @@ using namespace resource_monitor::win32;
 
 constexpr GpuLuid kSelected{0x89ABCDEFu, 0x01234567u};
 constexpr GpuLuid kOther{0x00000001u, 0x76543210u};
+constexpr GpuPciIdentity kSelectedPci{0x10DEu, 0x1234u, 0x5678u, 1u};
+constexpr std::uint64_t kGiB = 1024u * 1024u * 1024u;
+
+NativeMetricStatus native(
+    NativeMetricCategory category = NativeMetricCategory::Success,
+    std::uint32_t code = 0u
+)
+{
+    return {category, code};
+}
 
 GpuPdhArrayRow engineRow(
     std::wstring name,
@@ -66,6 +81,199 @@ std::wstring memoryName(
     return buffer;
 }
 
+GpuAdapterInventoryRow adapter(
+    GpuLuid luid,
+    GpuPciIdentity pci = kSelectedPci,
+    std::uint64_t dedicatedBytes = 8u * kGiB,
+    bool hardware = true,
+    bool integrated = false,
+    bool software = false
+)
+{
+    return {luid, pci, hardware, integrated, software, dedicatedBytes};
+}
+
+class ScriptedAdapterGateway final : public IGpuAdapterGateway {
+public:
+    explicit ScriptedAdapterGateway(std::vector<GpuAdapterInventoryResult> results)
+        : results_(std::move(results))
+    {
+    }
+
+    GpuAdapterInventoryResult enumerateAdapters() override
+    {
+        test::require(!results_.empty(), "adapter inventory script must not be empty");
+        const auto& result = results_[(std::min)(next_, results_.size() - 1u)];
+        ++next_;
+        return result;
+    }
+
+private:
+    std::vector<GpuAdapterInventoryResult> results_;
+    std::size_t next_ = 0;
+};
+
+class ScriptedPdhApi final : public IGpuPdhApi {
+public:
+    NativeMetricStatus openStatus = native();
+    std::vector<NativeMetricStatus> addStatuses{native(), native()};
+    std::deque<NativeMetricStatus> collectStatuses;
+    std::deque<GpuPdhArrayResult> engineArrays;
+    std::deque<GpuPdhArrayResult> memoryArrays;
+    std::size_t openCount = 0;
+    std::size_t collectCount = 0;
+    std::size_t closeCount = 0;
+    std::vector<std::wstring> addedPaths;
+    std::vector<GpuPdhCounterHandle> arrayCounters;
+
+    NativeMetricStatus openQuery(GpuPdhQueryHandle& query) override
+    {
+        ++openCount;
+        if (openStatus.category == NativeMetricCategory::Success) {
+            query = 100u + openCount;
+        }
+        return openStatus;
+    }
+
+    NativeMetricStatus addEnglishCounter(
+        GpuPdhQueryHandle,
+        std::wstring_view path,
+        GpuPdhCounterHandle& counter
+    ) override
+    {
+        addedPaths.emplace_back(path);
+        const std::size_t index = addedPaths.size() - 1u;
+        const auto status = addStatuses[(std::min)(index, addStatuses.size() - 1u)];
+        if (status.category == NativeMetricCategory::Success) {
+            counter = (index % 2u == 0u) ? 201u : 202u;
+        }
+        return status;
+    }
+
+    NativeMetricStatus collect(GpuPdhQueryHandle) override
+    {
+        ++collectCount;
+        if (collectStatuses.empty()) {
+            return native();
+        }
+        auto result = collectStatuses.front();
+        collectStatuses.pop_front();
+        return result;
+    }
+
+    GpuPdhArrayResult formattedCounterArray(GpuPdhCounterHandle counter) override
+    {
+        arrayCounters.push_back(counter);
+        auto& queue = counter == 201u ? engineArrays : memoryArrays;
+        test::require(!queue.empty(), "formatted array script must contain a result");
+        auto result = std::move(queue.front());
+        queue.pop_front();
+        return result;
+    }
+
+    void closeQuery(GpuPdhQueryHandle) noexcept override
+    {
+        ++closeCount;
+    }
+};
+
+GpuPdhArrayResult arrayResult(std::vector<GpuPdhArrayRow> rows)
+{
+    return {native(), std::move(rows)};
+}
+
+std::unique_ptr<WindowsGpuMetricProvider> scriptedProvider(
+    std::vector<GpuAdapterInventoryResult> inventories,
+    std::unique_ptr<ScriptedPdhApi> pdh,
+    ScriptedPdhApi*& view
+)
+{
+    view = pdh.get();
+    return std::make_unique<WindowsGpuMetricProvider>(
+        std::make_unique<ScriptedAdapterGateway>(std::move(inventories)),
+        std::move(pdh));
+}
+
+void requireBatchSample(
+    const MetricSample& sample,
+    MetricKey key,
+    Unit unit,
+    Availability availability,
+    Snapshot::Timestamp timestamp,
+    std::optional<double> value = std::nullopt
+)
+{
+    test::require(sample.key() == key && sample.unit() == unit,
+                  "GPU provider sample key and unit must remain stable");
+    test::require(sample.availability() == availability,
+                  key == MetricKey::GpuUsage
+                      ? "GPU usage availability must match the state machine"
+                      : (key == MetricKey::GpuDedicatedMemoryUsedBytes
+                             ? "GPU used-memory availability must match the state machine"
+                             : "GPU total-memory availability must match the state machine"));
+    test::require(sample.timestamp() == timestamp,
+                  "GPU provider must preserve the supplied timestamp");
+    test::require(sample.value().has_value() == value.has_value(),
+                  "GPU provider value presence must match availability");
+    if (value) {
+        test::require(*sample.value() == *value,
+                      "GPU provider must publish the selected adapter value");
+    }
+}
+
+void requireBatchState(
+    const GpuMetricBatch& batch,
+    Snapshot::Timestamp timestamp,
+    Availability usage,
+    Availability used,
+    Availability total,
+    std::optional<double> usageValue = std::nullopt,
+    std::optional<double> usedValue = std::nullopt,
+    std::optional<double> totalValue = std::nullopt
+)
+{
+    requireBatchSample(batch.usage, MetricKey::GpuUsage, Unit::Ratio,
+                       usage, timestamp, usageValue);
+    requireBatchSample(batch.dedicatedMemoryUsed,
+                       MetricKey::GpuDedicatedMemoryUsedBytes, Unit::Bytes,
+                       used, timestamp, usedValue);
+    requireBatchSample(batch.dedicatedMemoryTotal,
+                       MetricKey::GpuDedicatedMemoryTotalBytes, Unit::Bytes,
+                       total, timestamp, totalValue);
+}
+
+void primeAndRead(
+    WindowsGpuMetricProvider& provider,
+    ScriptedPdhApi& pdh,
+    GpuLuid selected,
+    double enginePercent,
+    double usedBytes,
+    std::uint64_t totalBytes,
+    Snapshot::Timestamp timestamp
+)
+{
+    pdh.engineArrays.push_back(arrayResult({
+        engineRow(engineName(1u, selected, 0u, L"3D"), enginePercent),
+    }));
+    const auto warming = provider.collect(timestamp);
+    requireBatchState(warming, timestamp, Availability::WarmingUp,
+                      Availability::WarmingUp, Availability::Available,
+                      std::nullopt, std::nullopt,
+                      static_cast<double>(totalBytes));
+
+    pdh.engineArrays.push_back(arrayResult({
+        engineRow(engineName(2u, selected, 0u, L"3D"), enginePercent),
+    }));
+    pdh.memoryArrays.push_back(arrayResult({
+        engineRow(memoryName(selected, 0u), usedBytes),
+    }));
+    const auto availableBatch = provider.collect(timestamp);
+    requireBatchState(availableBatch, timestamp, Availability::Available,
+                      Availability::Available, Availability::Available,
+                      enginePercent / 100.0, usedBytes,
+                      static_cast<double>(totalBytes));
+}
+
 void requireAvailable(const GpuMetricValue& result, double expected, const char* message)
 {
     test::require(result.status.category == NativeMetricCategory::Success, message);
@@ -87,6 +295,7 @@ void testSdkFreeContractsCompile()
     static_assert(std::is_abstract_v<IGpuAdapterGateway>);
     static_assert(std::is_abstract_v<IGpuPdhApi>);
     static_assert(std::is_abstract_v<IGpuMetricProvider>);
+    static_assert(std::is_default_constructible_v<WindowsGpuMetricProvider>);
     static_assert(std::is_same_v<decltype(GpuPciIdentity::vendorId), std::uint32_t>);
     static_assert(std::is_same_v<decltype(GpuAdapterInventoryRow::dedicatedMemoryBytes),
                                  std::uint64_t>);
@@ -315,6 +524,494 @@ void testInvalidDedicatedUsageKeepsTotal()
     }
 }
 
+void testInventoryFilteringSelectionAndNoDgpu()
+{
+    const auto timestamp = Snapshot::Timestamp{} + std::chrono::seconds(3);
+    auto noDgpuPdh = std::make_unique<ScriptedPdhApi>();
+    auto* noDgpuView = noDgpuPdh.get();
+    WindowsGpuMetricProvider noDgpu(
+        std::make_unique<ScriptedAdapterGateway>(
+            std::vector<GpuAdapterInventoryResult>{{native(), {
+                adapter({0u, 1u}, kSelectedPci, 16u * kGiB, false, false, false),
+                adapter({0u, 2u}, kSelectedPci, 16u * kGiB, true, false, true),
+                adapter({0u, 3u}, kSelectedPci, 16u * kGiB, true, true, false),
+            }}}),
+        std::move(noDgpuPdh));
+    const auto absent = noDgpu.collect(timestamp);
+    requireBatchState(absent, timestamp, Availability::NotPresent,
+                      Availability::NotPresent, Availability::NotPresent);
+    test::require(noDgpuView->openCount == 0u,
+                  "structural no-dGPU inventory must not open a PDH query");
+
+    const GpuLuid small{0u, 10u};
+    const GpuLuid large{0u, 20u};
+    const GpuLuid tieOther{0u, 30u};
+    const GpuPciIdentity laterPci{0x10DEu, 0x9999u, 1u, 1u};
+    const GpuPciIdentity earlierPci{0x1002u, 0x1111u, 1u, 1u};
+    auto pdh = std::make_unique<ScriptedPdhApi>();
+    auto* view = pdh.get();
+    const std::vector<GpuPdhArrayRow> engines{
+        engineRow(engineName(1u, small, 0u, L"3D"), 11.0),
+        engineRow(engineName(2u, large, 0u, L"3D"), 22.0),
+        engineRow(engineName(3u, tieOther, 0u, L"3D"), 33.0),
+    };
+    pdh->engineArrays.push_back(arrayResult(engines));
+    pdh->engineArrays.push_back(arrayResult(engines));
+    pdh->memoryArrays.push_back(arrayResult({
+        engineRow(memoryName(small, 0u), 101.0),
+        engineRow(memoryName(large, 0u), 202.0),
+        engineRow(memoryName(tieOther, 0u), 303.0),
+    }));
+    WindowsGpuMetricProvider selected(
+        std::make_unique<ScriptedAdapterGateway>(
+            std::vector<GpuAdapterInventoryResult>{{native(), {
+                adapter({0u, 40u}, kSelectedPci, 64u * kGiB, false, false, false),
+                adapter({0u, 41u}, kSelectedPci, 64u * kGiB, true, false, true),
+                adapter({0u, 42u}, kSelectedPci, 64u * kGiB, true, true, false),
+                adapter(small, kSelectedPci, 4u * kGiB),
+                adapter(large, laterPci, 12u * kGiB),
+                adapter(tieOther, earlierPci, 12u * kGiB),
+            }}}),
+        std::move(pdh));
+    const auto warming = selected.collect(timestamp);
+    requireBatchState(warming, timestamp, Availability::WarmingUp,
+                      Availability::WarmingUp, Availability::Available,
+                      std::nullopt, std::nullopt, static_cast<double>(12u * kGiB));
+    const auto availableBatch = selected.collect(timestamp);
+    requireBatchState(availableBatch, timestamp, Availability::Available,
+                      Availability::Available, Availability::Available,
+                      0.33, 303.0, static_cast<double>(12u * kGiB));
+    test::require(view->openCount == 1u && view->addedPaths.size() == 2u,
+                  "one persistent query must serve the selected physical dGPU");
+}
+
+void testDuplicatePciRowsPreferPdhMatchedLuidDeterministically()
+{
+    const auto timestamp = Snapshot::Timestamp{} + std::chrono::seconds(4);
+    const GpuLuid logicalA{0u, 100u};
+    const GpuLuid observed{0u, 200u};
+    const GpuLuid logicalC{0u, 300u};
+    const std::vector<GpuAdapterInventoryRow> rows{
+        adapter(logicalA, kSelectedPci, 12u * kGiB),
+        adapter(observed, kSelectedPci, 8u * kGiB),
+        adapter(logicalC, kSelectedPci, 16u * kGiB),
+    };
+    for (const auto order : {std::vector<std::size_t>{0u, 1u, 2u},
+                             std::vector<std::size_t>{2u, 0u, 1u},
+                             std::vector<std::size_t>{1u, 2u, 0u}}) {
+        std::vector<GpuAdapterInventoryRow> inventory;
+        for (const auto index : order) {
+            inventory.push_back(rows[index]);
+        }
+        auto pdh = std::make_unique<ScriptedPdhApi>();
+        auto* view = pdh.get();
+        primeAndRead(*scriptedProvider({{native(), inventory}}, std::move(pdh), view),
+                     *view, observed, 37.0, 4096.0, 8u * kGiB, timestamp);
+    }
+
+    const GpuLuid matchHighMemory{1u, 10u};
+    const GpuLuid matchLowLuid{0u, 20u};
+    auto pdh = std::make_unique<ScriptedPdhApi>();
+    auto* view = pdh.get();
+    pdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(1u, matchHighMemory, 0u, L"3D"), 80.0),
+        engineRow(engineName(2u, matchLowLuid, 0u, L"3D"), 25.0),
+    }));
+    pdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(3u, matchHighMemory, 0u, L"3D"), 80.0),
+        engineRow(engineName(4u, matchLowLuid, 0u, L"3D"), 25.0),
+    }));
+    pdh->memoryArrays.push_back(arrayResult({
+        engineRow(memoryName(matchHighMemory, 0u), 800.0),
+        engineRow(memoryName(matchLowLuid, 0u), 250.0),
+    }));
+    auto provider = scriptedProvider({{native(), {
+        adapter(matchLowLuid, kSelectedPci, 8u * kGiB),
+        adapter(matchHighMemory, kSelectedPci, 12u * kGiB),
+    }}}, std::move(pdh), view);
+    (void)provider->collect(timestamp);
+    const auto batch = provider->collect(timestamp);
+    requireBatchState(batch, timestamp, Availability::Available,
+                      Availability::Available, Availability::Available,
+                      0.8, 800.0, static_cast<double>(12u * kGiB));
+
+    auto tiedPdh = std::make_unique<ScriptedPdhApi>();
+    auto* tiedView = tiedPdh.get();
+    tiedPdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(1u, matchHighMemory, 0u, L"3D"), 80.0),
+        engineRow(engineName(2u, matchLowLuid, 0u, L"3D"), 25.0),
+    }));
+    tiedPdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(3u, matchHighMemory, 0u, L"3D"), 80.0),
+        engineRow(engineName(4u, matchLowLuid, 0u, L"3D"), 25.0),
+    }));
+    tiedPdh->memoryArrays.push_back(arrayResult({
+        engineRow(memoryName(matchHighMemory, 0u), 800.0),
+        engineRow(memoryName(matchLowLuid, 0u), 250.0),
+    }));
+    auto tiedProvider = scriptedProvider({{native(), {
+        adapter(matchHighMemory, kSelectedPci, 12u * kGiB),
+        adapter(matchLowLuid, kSelectedPci, 12u * kGiB),
+    }}}, std::move(tiedPdh), tiedView);
+    (void)tiedProvider->collect(timestamp);
+    const auto tied = tiedProvider->collect(timestamp);
+    requireBatchState(tied, timestamp, Availability::Available,
+                      Availability::Available, Availability::Available,
+                      0.25, 250.0, static_cast<double>(12u * kGiB));
+}
+
+class ScriptedFormattedArrayGateway final : public IGpuPdhFormattedArrayGateway {
+public:
+    NativeMetricStatus sizeStatus = native(NativeMetricCategory::TemporaryFailure,
+                                           kGpuPdhMoreData);
+    GpuPdhArrayResult fillResult{native(), {}};
+    std::uint32_t requiredBytes = 256u;
+    std::uint32_t requiredItems = 2u;
+    std::size_t sizeCalls = 0;
+    std::size_t fillCalls = 0;
+    std::uint32_t observedBytes = 0;
+    std::uint32_t observedItems = 0;
+
+    NativeMetricStatus querySize(
+        GpuPdhCounterHandle,
+        std::uint32_t& bytes,
+        std::uint32_t& items
+    ) override
+    {
+        ++sizeCalls;
+        bytes = requiredBytes;
+        items = requiredItems;
+        return sizeStatus;
+    }
+
+    GpuPdhArrayResult fill(
+        GpuPdhCounterHandle,
+        std::uint32_t bytes,
+        std::uint32_t items
+    ) override
+    {
+        ++fillCalls;
+        observedBytes = bytes;
+        observedItems = items;
+        return fillResult;
+    }
+};
+
+void testFormattedArrayTwoCallNegotiation()
+{
+    auto gateway = std::make_unique<ScriptedFormattedArrayGateway>();
+    auto* view = gateway.get();
+    gateway->requiredBytes = 777u;
+    gateway->requiredItems = 1u;
+    gateway->fillResult = arrayResult({engineRow(L"instance", 5.0)});
+    Win32GpuPdhApi api(std::move(gateway));
+    const auto result = api.formattedCounterArray(99u);
+    test::require(result.status.category == NativeMetricCategory::Success
+                      && result.rows.size() == 1u,
+                  "PDH array normal MORE_DATA negotiation must succeed");
+    test::require(view->sizeCalls == 1u && view->fillCalls == 1u
+                      && view->observedBytes == 777u && view->observedItems == 1u,
+                  "formatted arrays must use the exact negotiated buffer and item counts");
+
+    const auto runInvalid = [](NativeMetricStatus sizeStatus,
+                               std::uint32_t bytes,
+                               std::uint32_t items,
+                               GpuPdhArrayResult fill,
+                               bool expectFill) {
+        auto scripted = std::make_unique<ScriptedFormattedArrayGateway>();
+        auto* scriptedView = scripted.get();
+        scripted->sizeStatus = sizeStatus;
+        scripted->requiredBytes = bytes;
+        scripted->requiredItems = items;
+        scripted->fillResult = std::move(fill);
+        Win32GpuPdhApi scriptedApi(std::move(scripted));
+        const auto actual = scriptedApi.formattedCounterArray(1u);
+        test::require(actual.status.category == NativeMetricCategory::TemporaryFailure
+                          && actual.status.nativeCode == kGpuPdhInvalidData,
+                      "malformed PDH array negotiation must use deterministic invalid-data diagnostics");
+        test::require(scriptedView->fillCalls == (expectFill ? 1u : 0u),
+                      "PDH fill call count must follow valid size negotiation only");
+    };
+    runInvalid(native(), 100u, 1u, arrayResult({}), false);
+    runInvalid(native(NativeMetricCategory::TemporaryFailure, kGpuPdhMoreData),
+               0u, 1u, arrayResult({}), false);
+    runInvalid(native(NativeMetricCategory::TemporaryFailure, kGpuPdhMoreData),
+               100u, 2u, arrayResult({engineRow(L"only_one", 1.0)}), true);
+    runInvalid(native(NativeMetricCategory::TemporaryFailure, kGpuPdhMoreData),
+               100u, 1u,
+               {native(NativeMetricCategory::TemporaryFailure, 0xDEADu), {}}, true);
+
+    auto emptyGateway = std::make_unique<ScriptedFormattedArrayGateway>();
+    emptyGateway->requiredItems = 0u;
+    emptyGateway->fillResult = arrayResult({});
+    Win32GpuPdhApi emptyApi(std::move(emptyGateway));
+    const auto empty = emptyApi.formattedCounterArray(1u);
+    test::require(empty.status.category == NativeMetricCategory::Success
+                      && empty.rows.empty(),
+                  "a consistently empty current array must remain an empty success result");
+}
+
+void testPersistentQuerySetupWarmingAndRealZero()
+{
+    const auto timestamp = Snapshot::Timestamp{} + std::chrono::seconds(5);
+    auto pdh = std::make_unique<ScriptedPdhApi>();
+    auto* view = pdh.get();
+    auto provider = scriptedProvider({{native(), {adapter(kSelected)}}},
+                                     std::move(pdh), view);
+    primeAndRead(*provider, *view, kSelected, 0.0, 0.0, 8u * kGiB, timestamp);
+    test::require(view->openCount == 1u && view->collectCount == 2u
+                      && view->closeCount == 0u,
+                  "same-primary collection must retain one persistent query");
+    test::require(view->addedPaths == std::vector<std::wstring>{
+                      L"\\GPU Engine(*)\\Utilization Percentage",
+                      L"\\GPU Adapter Memory(*)\\Dedicated Usage"},
+                  "query setup must add both exact English wildcard counters once");
+    test::require(view->arrayCounters == std::vector<GpuPdhCounterHandle>{
+                      201u, 201u, 202u},
+                  "first collection may request names only and must not publish formatted values");
+
+    for (std::size_t failingAdd = 0; failingAdd < 2u; ++failingAdd) {
+        auto failedPdh = std::make_unique<ScriptedPdhApi>();
+        auto* failedView = failedPdh.get();
+        failedPdh->addStatuses = {native(), native()};
+        failedPdh->addStatuses[failingAdd] = native(
+            NativeMetricCategory::PermissionDenied, 5u);
+        auto failedProvider = scriptedProvider(
+            {{native(), {adapter(kSelected)}}}, std::move(failedPdh), failedView);
+        const auto failure = failedProvider->collect(timestamp);
+        requireBatchState(failure, timestamp, Availability::PermissionDenied,
+                          Availability::PermissionDenied,
+                          Availability::PermissionDenied);
+        test::require(failedView->openCount == 1u && failedView->closeCount == 1u,
+                      "partial counter addition must close the all-or-nothing query");
+    }
+}
+
+void testRuntimeFailureIsolationCleanupAndRecovery()
+{
+    const auto timestamp = Snapshot::Timestamp{} + std::chrono::seconds(6);
+    const auto inventory = GpuAdapterInventoryResult{
+        native(), {adapter(kSelected, kSelectedPci, 8u * kGiB)}};
+
+    auto engineFailurePdh = std::make_unique<ScriptedPdhApi>();
+    auto* engineView = engineFailurePdh.get();
+    engineFailurePdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(1u, kSelected, 0u, L"3D"), 10.0)}));
+    engineFailurePdh->engineArrays.push_back({
+        native(NativeMetricCategory::PermissionDenied, 5u), {}});
+    engineFailurePdh->memoryArrays.push_back(arrayResult({
+        engineRow(memoryName(kSelected, 0u), 512.0)}));
+    engineFailurePdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(2u, kSelected, 0u, L"3D"), 20.0)}));
+    auto engineProvider = scriptedProvider({inventory}, std::move(engineFailurePdh),
+                                           engineView);
+    (void)engineProvider->collect(timestamp);
+    const auto engineFailure = engineProvider->collect(timestamp);
+    requireBatchState(engineFailure, timestamp, Availability::PermissionDenied,
+                      Availability::Available, Availability::Available,
+                      std::nullopt, 512.0, static_cast<double>(8u * kGiB));
+    test::require(engineView->closeCount == 1u,
+                  "either PDH array failure must close the shared query");
+    const auto engineRecovery = engineProvider->collect(timestamp);
+    requireBatchState(engineRecovery, timestamp, Availability::WarmingUp,
+                      Availability::WarmingUp, Availability::Available,
+                      std::nullopt, std::nullopt, static_cast<double>(8u * kGiB));
+
+    auto memoryFailurePdh = std::make_unique<ScriptedPdhApi>();
+    auto* memoryView = memoryFailurePdh.get();
+    memoryFailurePdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(1u, kSelected, 0u, L"3D"), 10.0)}));
+    memoryFailurePdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(2u, kSelected, 0u, L"3D"), 40.0)}));
+    memoryFailurePdh->memoryArrays.push_back({
+        native(NativeMetricCategory::TemporaryFailure, 0x1234u), {}});
+    auto memoryProvider = scriptedProvider({inventory}, std::move(memoryFailurePdh),
+                                           memoryView);
+    (void)memoryProvider->collect(timestamp);
+    const auto memoryFailure = memoryProvider->collect(timestamp);
+    requireBatchState(memoryFailure, timestamp, Availability::Available,
+                      Availability::TemporarilyUnavailable, Availability::Available,
+                      0.4, std::nullopt, static_cast<double>(8u * kGiB));
+    test::require(memoryView->closeCount == 1u,
+                  "memory array failure must retain usage for that Snapshot then reset");
+
+    auto collectFailurePdh = std::make_unique<ScriptedPdhApi>();
+    auto* collectView = collectFailurePdh.get();
+    collectFailurePdh->collectStatuses.push_back(native());
+    collectFailurePdh->collectStatuses.push_back(
+        native(NativeMetricCategory::PermissionDenied, 5u));
+    collectFailurePdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(1u, kSelected, 0u, L"3D"), 10.0)}));
+    auto collectProvider = scriptedProvider({inventory}, std::move(collectFailurePdh),
+                                            collectView);
+    (void)collectProvider->collect(timestamp);
+    const auto collectFailure = collectProvider->collect(timestamp);
+    requireBatchState(collectFailure, timestamp, Availability::PermissionDenied,
+                      Availability::PermissionDenied, Availability::Available,
+                      std::nullopt, std::nullopt, static_cast<double>(8u * kGiB));
+    test::require(collectView->closeCount == 1u,
+                  "collect failure must close the complete query");
+}
+
+void testInventoryAndDxgiTotalFailuresRemainIndependent()
+{
+    const auto timestamp = Snapshot::Timestamp{} + std::chrono::seconds(8);
+    auto inventoryPdh = std::make_unique<ScriptedPdhApi>();
+    auto* inventoryView = inventoryPdh.get();
+    auto inventoryProvider = scriptedProvider({{
+        native(NativeMetricCategory::PermissionDenied, 5u), {}}},
+        std::move(inventoryPdh), inventoryView);
+    const auto denied = inventoryProvider->collect(timestamp);
+    requireBatchState(denied, timestamp, Availability::PermissionDenied,
+                      Availability::PermissionDenied, Availability::PermissionDenied);
+    test::require(inventoryView->openCount == 0u,
+                  "inventory failure must not fabricate a primary or open PDH");
+
+    auto totalPdh = std::make_unique<ScriptedPdhApi>();
+    auto* totalView = totalPdh.get();
+    totalPdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(1u, kSelected, 0u, L"3D"), 10.0)}));
+    totalPdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(2u, kSelected, 0u, L"3D"), 25.0)}));
+    totalPdh->memoryArrays.push_back(arrayResult({
+        engineRow(memoryName(kSelected, 0u), 512.0)}));
+    auto totalProvider = scriptedProvider(
+        {{native(), {adapter(kSelected, kSelectedPci, 0u)}}},
+        std::move(totalPdh), totalView);
+    const auto warming = totalProvider->collect(timestamp);
+    requireBatchState(warming, timestamp, Availability::WarmingUp,
+                      Availability::WarmingUp,
+                      Availability::TemporarilyUnavailable);
+    test::require(
+        warming.inventoryDiagnostic.category == NativeMetricCategory::TemporaryFailure
+            && warming.inventoryDiagnostic.nativeCode == 13u,
+        "invalid DXGI total must retain ERROR_INVALID_DATA inventory diagnostics");
+    const auto totalFailure = totalProvider->collect(timestamp);
+    requireBatchState(totalFailure, timestamp, Availability::Available,
+                      Availability::Available,
+                      Availability::TemporarilyUnavailable,
+                      0.25, 512.0);
+    test::require(
+        totalFailure.inventoryDiagnostic.category
+                == NativeMetricCategory::TemporaryFailure
+            && totalFailure.usageDiagnostic.category
+                == NativeMetricCategory::Success
+            && totalFailure.memoryDiagnostic.category
+                == NativeMetricCategory::Success,
+        "DXGI total diagnostics must remain independent of valid PDH diagnostics");
+    test::require(totalView->closeCount == 0u,
+                  "DXGI total failure alone must not reset valid PDH baselines");
+}
+
+void testDisappearanceClosesAndReturnWarms()
+{
+    const auto timestamp = Snapshot::Timestamp{} + std::chrono::seconds(9);
+    auto pdh = std::make_unique<ScriptedPdhApi>();
+    auto* view = pdh.get();
+    pdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(1u, kSelected, 0u, L"3D"), 10.0)}));
+    pdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(2u, kSelected, 0u, L"3D"), 20.0)}));
+    pdh->memoryArrays.push_back(arrayResult({
+        engineRow(memoryName(kSelected, 0u), 100.0)}));
+    pdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(3u, kSelected, 0u, L"3D"), 30.0)}));
+    auto provider = scriptedProvider({
+        {native(), {adapter(kSelected)}},
+        {native(), {adapter(kSelected)}},
+        {native(), {adapter({0u, 9u}, kSelectedPci, 1u, true, true, false)}},
+        {native(), {adapter(kSelected)}},
+    }, std::move(pdh), view);
+    (void)provider->collect(timestamp);
+    (void)provider->collect(timestamp);
+    const auto disappeared = provider->collect(timestamp);
+    requireBatchState(disappeared, timestamp, Availability::NotPresent,
+                      Availability::NotPresent, Availability::NotPresent);
+    test::require(view->closeCount == 1u,
+                  "adapter disappearance must close the old query immediately");
+    const auto returned = provider->collect(timestamp);
+    requireBatchState(returned, timestamp, Availability::WarmingUp,
+                      Availability::WarmingUp, Availability::Available,
+                      std::nullopt, std::nullopt, static_cast<double>(8u * kGiB));
+}
+
+void testIdentityTransitionsNoMatchAndCurrentArrayChurn()
+{
+    const auto timestamp = Snapshot::Timestamp{} + std::chrono::seconds(7);
+    const GpuLuid replacement{0u, 0xBBBBu};
+    const GpuPciIdentity replacementPci{0x1002u, 0x7777u, 1u, 2u};
+    auto pdh = std::make_unique<ScriptedPdhApi>();
+    auto* view = pdh.get();
+    pdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(10u, kSelected, 0u, L"3D"), 10.0)}));
+    pdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(11u, kSelected, 0u, L"3D"), 20.0)}));
+    pdh->memoryArrays.push_back(arrayResult({
+        engineRow(memoryName(kSelected, 0u), 100.0)}));
+    pdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(20u, replacement, 0u, L"3D"), 30.0)}));
+    pdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(21u, replacement, 0u, L"3D"), 40.0)}));
+    pdh->memoryArrays.push_back(arrayResult({
+        engineRow(memoryName(replacement, 0u), 200.0)}));
+    pdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(30u, kOther, 0u, L"3D"), 50.0)}));
+    pdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(31u, kSelected, 0u, L"3D"), 60.0)}));
+    auto provider = scriptedProvider({
+        {native(), {adapter(kSelected)}},
+        {native(), {adapter(kSelected)}},
+        {native(), {adapter(replacement, replacementPci, 12u * kGiB)}},
+        {native(), {adapter(replacement, replacementPci, 12u * kGiB)}},
+        {native(), {adapter(replacement, replacementPci, 12u * kGiB)}},
+        {native(), {adapter(kSelected)}},
+    }, std::move(pdh), view);
+    (void)provider->collect(timestamp);
+    const auto original = provider->collect(timestamp);
+    requireBatchState(original, timestamp, Availability::Available,
+                      Availability::Available, Availability::Available,
+                      0.2, 100.0, static_cast<double>(8u * kGiB));
+    const auto changed = provider->collect(timestamp);
+    requireBatchState(changed, timestamp, Availability::WarmingUp,
+                      Availability::WarmingUp, Availability::Available,
+                      std::nullopt, std::nullopt, static_cast<double>(12u * kGiB));
+    const auto replacementAvailable = provider->collect(timestamp);
+    requireBatchState(replacementAvailable, timestamp, Availability::Available,
+                      Availability::Available, Availability::Available,
+                      0.4, 200.0, static_cast<double>(12u * kGiB));
+    const auto noMatch = provider->collect(timestamp);
+    requireBatchState(noMatch, timestamp, Availability::TemporarilyUnavailable,
+                      Availability::TemporarilyUnavailable,
+                      Availability::TemporarilyUnavailable);
+    test::require(
+        noMatch.inventoryDiagnostic.category
+                == NativeMetricCategory::TemporaryFailure
+            && noMatch.inventoryDiagnostic.nativeCode == 13u,
+        "no engine-matched dGPU must be an ERROR_INVALID_DATA identity failure");
+    const auto returned = provider->collect(timestamp);
+    requireBatchState(returned, timestamp, Availability::WarmingUp,
+                      Availability::WarmingUp, Availability::Available,
+                      std::nullopt, std::nullopt, static_cast<double>(8u * kGiB));
+
+    auto churnPdh = std::make_unique<ScriptedPdhApi>();
+    auto* churnView = churnPdh.get();
+    churnPdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(100u, kSelected, 3u, L"3D"), 10.0)}));
+    churnPdh->engineArrays.push_back(arrayResult({
+        engineRow(engineName(200u, kSelected, 3u, L"3D"), 65.0)}));
+    churnPdh->memoryArrays.push_back(arrayResult({
+        engineRow(memoryName(kSelected, 0u), 0.0)}));
+    auto churnProvider = scriptedProvider({{native(), {adapter(kSelected)}}},
+                                          std::move(churnPdh), churnView);
+    (void)churnProvider->collect(timestamp);
+    const auto churn = churnProvider->collect(timestamp);
+    requireBatchState(churn, timestamp, Availability::Available,
+                      Availability::Available, Availability::Available,
+                      0.65, 0.0, static_cast<double>(8u * kGiB));
+    test::require(churnView->openCount == 1u && churnView->closeCount == 0u,
+                  "pid instance churn in the same engine group must not reset identity");
+}
+
 } // namespace
 
 int main()
@@ -326,5 +1023,13 @@ int main()
     testInvalidSelectedEngineRowsAreRejected();
     testDedicatedUsageAggregation();
     testInvalidDedicatedUsageKeepsTotal();
+    testInventoryFilteringSelectionAndNoDgpu();
+    testDuplicatePciRowsPreferPdhMatchedLuidDeterministically();
+    testFormattedArrayTwoCallNegotiation();
+    testPersistentQuerySetupWarmingAndRealZero();
+    testRuntimeFailureIsolationCleanupAndRecovery();
+    testInventoryAndDxgiTotalFailuresRemainIndependent();
+    testDisappearanceClosesAndReturnWarms();
+    testIdentityTransitionsNoMatchAndCurrentArrayChurn();
     return EXIT_SUCCESS;
 }
