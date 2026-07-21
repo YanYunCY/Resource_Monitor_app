@@ -29,6 +29,14 @@ FormattedMetric unavailableMetric(Availability availability)
     return {L"—", MetricFormatter::availabilityText(availability)};
 }
 
+FormattedMetric unavailableGpuMetric(Availability availability)
+{
+    if (availability == Availability::NotPresent) {
+        return {L"—", L"未检测到独立显卡"};
+    }
+    return unavailableMetric(availability);
+}
+
 FormattedMetric missingMetric()
 {
     return unavailableMetric(Availability::NotPresent);
@@ -76,6 +84,31 @@ MonitorDisplayState MonitorDisplayState::fromSnapshot(const Snapshot& snapshot)
         ? missingMetric()
         : MetricFormatter::formatCpuTemperature(*temperature.sample);
 
+    const MetricLookup gpuUsage = findMetric(snapshot, MetricKey::GpuUsage);
+    state.gpuUsage = gpuUsage.duplicated
+        ? unavailableMetric(Availability::TemporarilyUnavailable)
+        : gpuUsage.sample == nullptr
+        ? unavailableGpuMetric(Availability::NotPresent)
+        : MetricFormatter::formatGpuUsage(*gpuUsage.sample);
+
+    const MetricLookup gpuMemoryUsed = findMetric(
+        snapshot,
+        MetricKey::GpuDedicatedMemoryUsedBytes
+    );
+    const MetricLookup gpuMemoryTotal = findMetric(
+        snapshot,
+        MetricKey::GpuDedicatedMemoryTotalBytes
+    );
+    state.gpuDedicatedMemory = gpuMemoryUsed.duplicated || gpuMemoryTotal.duplicated
+        ? unavailableMetric(Availability::TemporarilyUnavailable)
+        : gpuMemoryUsed.sample == nullptr || gpuMemoryTotal.sample == nullptr
+        ? unavailableGpuMetric(Availability::NotPresent)
+        : MetricFormatter::formatGpuDedicatedMemory(
+            *gpuMemoryUsed.sample,
+            *gpuMemoryTotal.sample
+        );
+    state.gpuTemperature = unavailableMetric(Availability::NotSupported);
+
     const MetricLookup diskUsed = findMetric(snapshot, MetricKey::DiskUsedBytes);
     const MetricLookup diskTotal = findMetric(snapshot, MetricKey::DiskTotalBytes);
     state.systemDiskCapacity = diskUsed.duplicated || diskTotal.duplicated
@@ -104,6 +137,9 @@ void MonitorDisplayState::markDynamicMetricsSamplingStopped()
     diskWriteRate = unavailableMetric(Availability::SamplingStopped);
     networkReceiveRate = unavailableMetric(Availability::SamplingStopped);
     networkSendRate = unavailableMetric(Availability::SamplingStopped);
+    gpuUsage = unavailableMetric(Availability::SamplingStopped);
+    gpuDedicatedMemory = unavailableMetric(Availability::SamplingStopped);
+    gpuTemperature = unavailableMetric(Availability::NotSupported);
     if (cpuTemperature.valueText.empty() && cpuTemperature.statusText.empty()) {
         cpuTemperature = unavailableMetric(Availability::NotSupported);
     }

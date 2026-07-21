@@ -48,6 +48,70 @@ MetricSample availableMemory(double value)
     );
 }
 
+MetricSample availableGpuUsage(double value, Unit unit = Unit::Ratio)
+{
+    return MetricSample::available(
+        MetricKey::GpuUsage,
+        value,
+        unit,
+        "test",
+        MetricSample::Timestamp{}
+    );
+}
+
+MetricSample gpuByteMetric(
+    MetricKey key,
+    double value,
+    Unit unit = Unit::Bytes
+)
+{
+    return MetricSample::available(
+        key,
+        value,
+        unit,
+        "test",
+        MetricSample::Timestamp{}
+    );
+}
+
+MetricSample unavailableGpuMetric(
+    MetricKey key,
+    Availability availability,
+    Unit unit
+)
+{
+    return MetricSample::unavailable(
+        key,
+        unit,
+        availability,
+        "test",
+        MetricSample::Timestamp{}
+    );
+}
+
+std::vector<MetricSample> gpuMetrics(
+    Availability availability,
+    double usage = 0.625,
+    double used = 6.0 * kGibibyte,
+    double total = 8.0 * kGibibyte
+)
+{
+    if (availability == Availability::Available) {
+        return {
+            availableGpuUsage(usage),
+            gpuByteMetric(MetricKey::GpuDedicatedMemoryUsedBytes, used),
+            gpuByteMetric(MetricKey::GpuDedicatedMemoryTotalBytes, total),
+        };
+    }
+    return {
+        unavailableGpuMetric(MetricKey::GpuUsage, availability, Unit::Ratio),
+        unavailableGpuMetric(
+            MetricKey::GpuDedicatedMemoryUsedBytes, availability, Unit::Bytes),
+        unavailableGpuMetric(
+            MetricKey::GpuDedicatedMemoryTotalBytes, availability, Unit::Bytes),
+    };
+}
+
 MetricSample byteMetric(
     MetricKey key,
     double value,
@@ -152,6 +216,9 @@ bool sameState(const MonitorDisplayState& left, const MonitorDisplayState& right
         && sameMetric(left.cpuUsage, right.cpuUsage)
         && sameMetric(left.memoryUsage, right.memoryUsage)
         && sameMetric(left.cpuTemperature, right.cpuTemperature)
+        && sameMetric(left.gpuUsage, right.gpuUsage)
+        && sameMetric(left.gpuDedicatedMemory, right.gpuDedicatedMemory)
+        && sameMetric(left.gpuTemperature, right.gpuTemperature)
         && sameMetric(left.systemDiskCapacity, right.systemDiskCapacity)
         && sameMetric(left.diskReadRate, right.diskReadRate)
         && sameMetric(left.diskWriteRate, right.diskWriteRate)
@@ -228,6 +295,32 @@ int main()
                       && validBytes.networkSendRate.valueText == L"1023 B/s",
                   "valid capacity and all four rates must map by key and format exactly");
 
+    auto validGpuMetrics = gpuMetrics(
+        Availability::Available,
+        0.625,
+        6.0 * kGibibyte,
+        8.0 * kGibibyte
+    );
+    auto validGpuBase = byteMetrics(Availability::Available);
+    appendBaseMetrics(validGpuBase, Availability::PermissionDenied);
+    validGpuBase.insert(
+        validGpuBase.end(), validGpuMetrics.begin(), validGpuMetrics.end());
+    const auto validGpu = MonitorDisplayState::fromSnapshot(
+        makeSnapshot(501, std::move(validGpuBase))
+    );
+    test::require(validGpu.gpuUsage.valueText == L"63%"
+                      && validGpu.gpuUsage.statusText.empty()
+                      && validGpu.gpuDedicatedMemory.valueText == L"6 / 8 GiB"
+                      && validGpu.gpuDedicatedMemory.statusText.empty(),
+                  "valid GPU usage and dedicated VRAM must map and format exactly");
+    test::require(validGpu.gpuTemperature.valueText == L"—"
+                      && validGpu.gpuTemperature.statusText == L"不支持",
+                  "GPU temperature must always be the fixed unsupported capability");
+    test::require(validGpu.cpuTemperature.statusText == L"权限不足"
+                      && validGpu.systemDiskCapacity.valueText == L"600 / 1000 B"
+                      && validGpu.networkSendRate.valueText == L"40 B/s",
+                  "GPU mapping must not suppress existing display fields");
+
     const auto availableZero = MonitorDisplayState::fromSnapshot(makeSnapshot(
         51,
         byteMetrics(Availability::Available, 0.0, 1024.0, 0.0, 0.0, 0.0, 0.0)
@@ -239,6 +332,14 @@ int main()
                       && availableZero.networkReceiveRate.valueText == L"0 B/s"
                       && availableZero.networkSendRate.valueText == L"0 B/s",
                   "truthful idle rates must remain available zero values");
+
+    const auto availableGpuZero = MonitorDisplayState::fromSnapshot(makeSnapshot(
+        511,
+        gpuMetrics(Availability::Available, 0.0, 0.0, 1024.0)
+    ));
+    test::require(availableGpuZero.gpuUsage.valueText == L"0%"
+                      && availableGpuZero.gpuDedicatedMemory.valueText == L"0 / 1 KiB",
+                  "real zero GPU usage and used VRAM must remain available values");
 
     const auto longest = MonitorDisplayState::fromSnapshot(makeSnapshot(
         52,
@@ -258,6 +359,19 @@ int main()
                       && longest.networkReceiveRate.valueText == L"9999.9 GiB/s"
                       && longest.networkSendRate.valueText == L"9999.9 GiB/s",
                   "display state must retain the longest accepted rate text");
+
+    const auto longestGpu = MonitorDisplayState::fromSnapshot(makeSnapshot(
+        521,
+        gpuMetrics(
+            Availability::Available,
+            1.0,
+            1023.9 * kGibibyte,
+            1023.9 * kGibibyte)
+    ));
+    test::require(longestGpu.gpuUsage.valueText == L"100%"
+                      && longestGpu.gpuDedicatedMemory.valueText
+                          == L"1023.9 / 1023.9 GiB",
+                  "display state must retain the longest accepted GPU strings");
 
     const std::array unavailableStates{
         Availability::WarmingUp,
@@ -285,7 +399,147 @@ int main()
             test::require(field->valueText == L"—" && field->statusText == expectedStatus,
                           "every byte field must preserve each unavailable state");
         }
+
+
+        const auto unavailableGpu = MonitorDisplayState::fromSnapshot(
+            makeSnapshot(531, gpuMetrics(availability))
+        );
+        const std::wstring expectedGpuStatus = availability == Availability::NotPresent
+            ? L"未检测到独立显卡"
+            : expectedStatus;
+        test::require(unavailableGpu.gpuUsage.valueText == L"—"
+                          && unavailableGpu.gpuUsage.statusText == expectedGpuStatus
+                          && unavailableGpu.gpuDedicatedMemory.valueText == L"—"
+                          && unavailableGpu.gpuDedicatedMemory.statusText
+                              == expectedGpuStatus,
+                      "GPU display fields must preserve every unavailable state");
+        test::require(unavailableGpu.gpuTemperature.valueText == L"—"
+                          && unavailableGpu.gpuTemperature.statusText == L"不支持",
+                      "snapshot availability must never alter GPU temperature capability");
     }
+
+
+    const auto missingGpuUsed = MonitorDisplayState::fromSnapshot(makeSnapshot(
+        541,
+        {
+            availableGpuUsage(0.5),
+            gpuByteMetric(MetricKey::GpuDedicatedMemoryTotalBytes, 8.0 * kGibibyte),
+        }
+    ));
+    const auto missingGpuTotal = MonitorDisplayState::fromSnapshot(makeSnapshot(
+        542,
+        {
+            availableGpuUsage(0.5),
+            gpuByteMetric(MetricKey::GpuDedicatedMemoryUsedBytes, 4.0 * kGibibyte),
+        }
+    ));
+    test::require(missingGpuUsed.gpuDedicatedMemory.valueText == L"—"
+                      && missingGpuUsed.gpuDedicatedMemory.statusText
+                          == L"未检测到独立显卡"
+                      && missingGpuTotal.gpuDedicatedMemory.valueText == L"—"
+                      && missingGpuTotal.gpuDedicatedMemory.statusText
+                          == L"未检测到独立显卡",
+                  "missing either GPU VRAM member must map to no discrete GPU");
+
+    const auto missingAllGpu = MonitorDisplayState::fromSnapshot(makeSnapshot(
+        5421,
+        {
+            availableUsage(0.42),
+            availableMemory(0.625),
+            byteMetric(MetricKey::NetworkSendBytesPerSecond, 40.0),
+        }
+    ));
+    test::require(missingAllGpu.gpuUsage.valueText == L"—"
+                      && missingAllGpu.gpuUsage.statusText == L"未检测到独立显卡"
+                      && missingAllGpu.gpuDedicatedMemory.valueText == L"—"
+                      && missingAllGpu.gpuDedicatedMemory.statusText
+                          == L"未检测到独立显卡",
+                  "a Snapshot with no GPU keys must use the exact no-dGPU display");
+    test::require(missingAllGpu.cpuUsage.valueText == L"42%"
+                      && missingAllGpu.memoryUsage.valueText == L"63%"
+                      && missingAllGpu.networkSendRate.valueText == L"40 B/s",
+                  "missing GPU keys must not suppress existing display fields");
+
+    const auto malformedGpu = MonitorDisplayState::fromSnapshot(makeSnapshot(
+        543,
+        {
+            availableGpuUsage(std::numeric_limits<double>::infinity()),
+            gpuByteMetric(MetricKey::GpuDedicatedMemoryUsedBytes, 9.0 * kGibibyte),
+            gpuByteMetric(MetricKey::GpuDedicatedMemoryTotalBytes, 8.0 * kGibibyte),
+            availableUsage(0.42),
+            availableMemory(0.625),
+            byteMetric(MetricKey::DiskReadBytesPerSecond, 10.0),
+        }
+    ));
+    test::require(malformedGpu.gpuUsage.statusText == L"暂时不可用"
+                      && malformedGpu.gpuDedicatedMemory.statusText == L"暂时不可用",
+                  "malformed present GPU values must map to temporary unavailability");
+    test::require(malformedGpu.cpuUsage.valueText == L"42%"
+                      && malformedGpu.memoryUsage.valueText == L"63%"
+                      && malformedGpu.diskReadRate.valueText == L"10 B/s",
+                  "malformed GPU values must not suppress valid existing fields");
+
+    const auto mixedGpuMemory = MonitorDisplayState::fromSnapshot(makeSnapshot(
+        544,
+        {
+            unavailableGpuMetric(
+                MetricKey::GpuDedicatedMemoryUsedBytes,
+                Availability::WarmingUp,
+                Unit::Bytes),
+            unavailableGpuMetric(
+                MetricKey::GpuDedicatedMemoryTotalBytes,
+                Availability::PermissionDenied,
+                Unit::Bytes),
+        }
+    ));
+    test::require(mixedGpuMemory.gpuDedicatedMemory.statusText == L"暂时不可用",
+                  "mixed present GPU VRAM states must map to temporary unavailability");
+
+    auto duplicateGpuUsageMetrics = gpuMetrics(Availability::Available);
+    duplicateGpuUsageMetrics.push_back(availableGpuUsage(0.25));
+    const auto duplicateGpuUsage = MonitorDisplayState::fromSnapshot(
+        makeSnapshot(545, std::move(duplicateGpuUsageMetrics))
+    );
+    test::require(duplicateGpuUsage.gpuUsage.valueText == L"—"
+                      && duplicateGpuUsage.gpuUsage.statusText == L"暂时不可用"
+                      && duplicateGpuUsage.gpuDedicatedMemory.valueText == L"6 / 8 GiB",
+                  "duplicate GPU usage must be temporary without suppressing VRAM");
+
+    for (const MetricKey duplicateKey : {
+             MetricKey::GpuDedicatedMemoryUsedBytes,
+             MetricKey::GpuDedicatedMemoryTotalBytes,
+         }) {
+        auto duplicateGpuMemoryMetrics = gpuMetrics(Availability::Available);
+        duplicateGpuMemoryMetrics.insert(
+            duplicateGpuMemoryMetrics.begin(),
+            gpuByteMetric(duplicateKey, 1.0 * kGibibyte)
+        );
+        const auto duplicateGpuMemory = MonitorDisplayState::fromSnapshot(
+            makeSnapshot(546, std::move(duplicateGpuMemoryMetrics))
+        );
+        test::require(duplicateGpuMemory.gpuDedicatedMemory.valueText == L"—"
+                          && duplicateGpuMemory.gpuDedicatedMemory.statusText
+                              == L"暂时不可用"
+                          && duplicateGpuMemory.gpuUsage.valueText == L"63%",
+                      "duplicate GPU VRAM members must make only the pair temporary");
+    }
+
+    const auto numericCpuTemperature = MonitorDisplayState::fromSnapshot(makeSnapshot(
+        547,
+        {
+            MetricSample::available(
+                MetricKey::CpuPackageTemperature,
+                77.0,
+                Unit::Celsius,
+                "test",
+                MetricSample::Timestamp{}),
+            availableGpuUsage(0.5),
+        }
+    ));
+    test::require(numericCpuTemperature.cpuTemperature.valueText == L"77 °C"
+                      && numericCpuTemperature.gpuTemperature.valueText == L"—"
+                      && numericCpuTemperature.gpuTemperature.statusText == L"不支持",
+                  "snapshot contents cannot fabricate a numeric GPU temperature");
 
     const auto missingUsed = MonitorDisplayState::fromSnapshot(makeSnapshot(
         54,
@@ -502,9 +756,16 @@ int main()
                    "sampling stop must replace network receive rate");
     requireStopped(state.networkSendRate,
                    "sampling stop must replace network send rate");
+    requireStopped(state.gpuUsage,
+                   "sampling stop must replace GPU usage");
+    requireStopped(state.gpuDedicatedMemory,
+                   "sampling stop must replace GPU dedicated memory");
     test::require(state.cpuTemperature.valueText == L"—"
                       && state.cpuTemperature.statusText == L"不支持",
                   "sampling stop must preserve known temperature capability state");
+    test::require(state.gpuTemperature.valueText == L"—"
+                      && state.gpuTemperature.statusText == L"不支持",
+                  "sampling stop must keep GPU temperature unsupported");
 
     const std::uint64_t stoppedSequence = state.sequence;
     const FormattedMetric stoppedCpu = state.cpuUsage;
@@ -543,9 +804,16 @@ int main()
                    "pre-snapshot stop must report stopped network receive");
     requireStopped(stoppedBeforeFirstSnapshot.networkSendRate,
                    "pre-snapshot stop must report stopped network send");
+    requireStopped(stoppedBeforeFirstSnapshot.gpuUsage,
+                   "pre-snapshot stop must report stopped GPU usage");
+    requireStopped(stoppedBeforeFirstSnapshot.gpuDedicatedMemory,
+                   "pre-snapshot stop must report stopped GPU dedicated memory");
     test::require(stoppedBeforeFirstSnapshot.cpuTemperature.valueText == L"—"
                       && stoppedBeforeFirstSnapshot.cpuTemperature.statusText == L"不支持",
                   "failure before the first snapshot must retain the current temperature invariant");
+    test::require(stoppedBeforeFirstSnapshot.gpuTemperature.valueText == L"—"
+                      && stoppedBeforeFirstSnapshot.gpuTemperature.statusText == L"不支持",
+                  "pre-snapshot stop must initialize GPU temperature capability");
 
     auto preservedTemperature = MonitorDisplayState::fromSnapshot(makeSnapshot(
         46,

@@ -16,6 +16,9 @@ enum class PopupMetricSlot : std::size_t {
     CpuUsage = 0,
     MemoryUsage,
     CpuTemperature,
+    GpuUsage,
+    GpuDedicatedMemory,
+    GpuTemperature,
     SystemDiskCapacity,
     DiskRead,
     DiskWrite,
@@ -28,6 +31,7 @@ enum class PopupTextRole {
     Label,
     TopValue,
     LowerValue,
+    CompactValue,
     Status,
 };
 
@@ -40,8 +44,8 @@ struct PopupMetricLayout final {
 struct PopupLayout final {
     D2D1_RECT_F client;
     D2D1_RECT_F title;
-    std::array<PopupMetricLayout, 8> metrics;
-    std::array<D2D1_RECT_F, 2> separators;
+    std::array<PopupMetricLayout, 11> metrics;
+    std::array<D2D1_RECT_F, 3> separators;
 };
 
 [[nodiscard]] PopupLayout popupLayout() noexcept;
@@ -90,6 +94,7 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> labelFormat_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> topValueFormat_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> lowerValueFormat_;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> compactValueFormat_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> statusFormat_;
 
     Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> renderTarget_;

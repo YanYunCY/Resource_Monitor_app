@@ -40,9 +40,9 @@ HRESULT win32Failure() noexcept
 PopupLayout popupLayout() noexcept
 {
     return PopupLayout{
-        D2D1::RectF(0.0F, 0.0F, 360.0F, 296.0F),
+        D2D1::RectF(0.0F, 0.0F, 360.0F, 366.0F),
         D2D1::RectF(12.0F, 4.0F, 348.0F, 28.0F),
-        std::array<PopupMetricLayout, 8>{
+        std::array<PopupMetricLayout, 11>{
             PopupMetricLayout{
                 D2D1::RectF(12.0F, 32.0F, 120.0F, 50.0F),
                 D2D1::RectF(12.0F, 50.0F, 120.0F, 90.0F),
@@ -56,17 +56,21 @@ PopupLayout popupLayout() noexcept
                 D2D1::RectF(240.0F, 50.0F, 348.0F, 90.0F),
                 D2D1::RectF(240.0F, 90.0F, 348.0F, 108.0F)},
             PopupMetricLayout{
-                D2D1::RectF(12.0F, 116.0F, 132.0F, 160.0F),
-                D2D1::RectF(132.0F, 116.0F, 348.0F, 142.0F),
-                D2D1::RectF(132.0F, 142.0F, 348.0F, 160.0F)},
+                D2D1::RectF(12.0F, 116.0F, 116.0F, 134.0F),
+                D2D1::RectF(12.0F, 134.0F, 116.0F, 160.0F),
+                D2D1::RectF(12.0F, 160.0F, 116.0F, 178.0F)},
             PopupMetricLayout{
-                D2D1::RectF(12.0F, 162.0F, 174.0F, 180.0F),
-                D2D1::RectF(12.0F, 180.0F, 174.0F, 206.0F),
-                D2D1::RectF(12.0F, 206.0F, 174.0F, 224.0F)},
+                D2D1::RectF(122.0F, 116.0F, 238.0F, 134.0F),
+                D2D1::RectF(122.0F, 134.0F, 238.0F, 160.0F),
+                D2D1::RectF(122.0F, 160.0F, 238.0F, 178.0F)},
             PopupMetricLayout{
-                D2D1::RectF(186.0F, 162.0F, 348.0F, 180.0F),
-                D2D1::RectF(186.0F, 180.0F, 348.0F, 206.0F),
-                D2D1::RectF(186.0F, 206.0F, 348.0F, 224.0F)},
+                D2D1::RectF(244.0F, 116.0F, 348.0F, 134.0F),
+                D2D1::RectF(244.0F, 134.0F, 348.0F, 160.0F),
+                D2D1::RectF(244.0F, 160.0F, 348.0F, 178.0F)},
+            PopupMetricLayout{
+                D2D1::RectF(12.0F, 186.0F, 132.0F, 230.0F),
+                D2D1::RectF(132.0F, 186.0F, 348.0F, 212.0F),
+                D2D1::RectF(132.0F, 212.0F, 348.0F, 230.0F)},
             PopupMetricLayout{
                 D2D1::RectF(12.0F, 232.0F, 174.0F, 250.0F),
                 D2D1::RectF(12.0F, 250.0F, 174.0F, 276.0F),
@@ -75,10 +79,19 @@ PopupLayout popupLayout() noexcept
                 D2D1::RectF(186.0F, 232.0F, 348.0F, 250.0F),
                 D2D1::RectF(186.0F, 250.0F, 348.0F, 276.0F),
                 D2D1::RectF(186.0F, 276.0F, 348.0F, 294.0F)},
+            PopupMetricLayout{
+                D2D1::RectF(12.0F, 302.0F, 174.0F, 320.0F),
+                D2D1::RectF(12.0F, 320.0F, 174.0F, 346.0F),
+                D2D1::RectF(12.0F, 346.0F, 174.0F, 364.0F)},
+            PopupMetricLayout{
+                D2D1::RectF(186.0F, 302.0F, 348.0F, 320.0F),
+                D2D1::RectF(186.0F, 320.0F, 348.0F, 346.0F),
+                D2D1::RectF(186.0F, 346.0F, 348.0F, 364.0F)},
         },
-        std::array<D2D1_RECT_F, 2>{
+        std::array<D2D1_RECT_F, 3>{
             D2D1::RectF(12.0F, 112.0F, 348.0F, 113.0F),
-            D2D1::RectF(12.0F, 228.0F, 348.0F, 229.0F),
+            D2D1::RectF(12.0F, 182.0F, 348.0F, 183.0F),
+            D2D1::RectF(12.0F, 298.0F, 348.0F, 299.0F),
         },
     };
 }
@@ -92,6 +105,12 @@ std::wstring_view popupMetricLabel(PopupMetricSlot slot) noexcept
         return L"内存使用率";
     case PopupMetricSlot::CpuTemperature:
         return L"CPU 温度";
+    case PopupMetricSlot::GpuUsage:
+        return L"独显使用率";
+    case PopupMetricSlot::GpuDedicatedMemory:
+        return L"独显显存";
+    case PopupMetricSlot::GpuTemperature:
+        return L"独显温度";
     case PopupMetricSlot::SystemDiskCapacity:
         return L"系统盘 已用/总量";
     case PopupMetricSlot::DiskRead:
@@ -114,7 +133,8 @@ D2DRenderer::~D2DRenderer() noexcept
 HRESULT D2DRenderer::initialize() noexcept
 {
     if (d2dFactory_ && dwriteFactory_ && titleFormat_ && labelFormat_
-        && topValueFormat_ && lowerValueFormat_ && statusFormat_) {
+        && topValueFormat_ && lowerValueFormat_ && compactValueFormat_
+        && statusFormat_) {
         return S_OK;
     }
 
@@ -158,6 +178,7 @@ HRESULT D2DRenderer::initialize() noexcept
     Microsoft::WRL::ComPtr<IDWriteTextFormat> labelFormat;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> topValueFormat;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> lowerValueFormat;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> compactValueFormat;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> statusFormat;
 
     result = createFormat(18.0F, DWRITE_FONT_WEIGHT_SEMI_BOLD, titleFormat);
@@ -171,14 +192,18 @@ HRESULT D2DRenderer::initialize() noexcept
         result = createFormat(18.0F, DWRITE_FONT_WEIGHT_SEMI_BOLD, lowerValueFormat);
     }
     if (SUCCEEDED(result)) {
+        result = createFormat(11.0F, DWRITE_FONT_WEIGHT_SEMI_BOLD, compactValueFormat);
+    }
+    if (SUCCEEDED(result)) {
         result = createFormat(13.0F, DWRITE_FONT_WEIGHT_NORMAL, statusFormat);
     }
 
-    const std::array<IDWriteTextFormat*, 5> formats{
+    const std::array<IDWriteTextFormat*, 6> formats{
         titleFormat.Get(),
         labelFormat.Get(),
         topValueFormat.Get(),
         lowerValueFormat.Get(),
+        compactValueFormat.Get(),
         statusFormat.Get(),
     };
     for (IDWriteTextFormat* format : formats) {
@@ -196,6 +221,7 @@ HRESULT D2DRenderer::initialize() noexcept
     labelFormat_ = std::move(labelFormat);
     topValueFormat_ = std::move(topValueFormat);
     lowerValueFormat_ = std::move(lowerValueFormat);
+    compactValueFormat_ = std::move(compactValueFormat);
     statusFormat_ = std::move(statusFormat);
     return S_OK;
 }
@@ -238,7 +264,7 @@ HRESULT D2DRenderer::render(
         return E_INVALIDARG;
     }
     if (!titleFormat_ || !labelFormat_ || !topValueFormat_
-        || !lowerValueFormat_ || !statusFormat_) {
+        || !lowerValueFormat_ || !compactValueFormat_ || !statusFormat_) {
         return E_UNEXPECTED;
     }
 
@@ -266,10 +292,13 @@ HRESULT D2DRenderer::render(
     }
 
     const PopupLayout layout = popupLayout();
-    const std::array<const FormattedMetric*, 8> metrics{
+    const std::array<const FormattedMetric*, 11> metrics{
         &state.cpuUsage,
         &state.memoryUsage,
         &state.cpuTemperature,
+        &state.gpuUsage,
+        &state.gpuDedicatedMemory,
+        &state.gpuTemperature,
         &state.systemDiskCapacity,
         &state.diskReadRate,
         &state.diskWriteRate,
@@ -299,10 +328,16 @@ HRESULT D2DRenderer::render(
             secondaryBrush.Get()
         );
         if (SUCCEEDED(result)) {
+            IDWriteTextFormat* valueFormat = lowerValueFormat_.Get();
+            if (index < 3U) {
+                valueFormat = topValueFormat_.Get();
+            } else if (slot == PopupMetricSlot::GpuDedicatedMemory) {
+                valueFormat = compactValueFormat_.Get();
+            }
             result = drawText(
                 target,
                 metrics[index]->valueText,
-                index < 3U ? topValueFormat_.Get() : lowerValueFormat_.Get(),
+                valueFormat,
                 metricLayout.value,
                 primaryBrush.Get()
             );
@@ -380,6 +415,7 @@ void D2DRenderer::shutdown() noexcept
 {
     discardDeviceResources();
     statusFormat_.Reset();
+    compactValueFormat_.Reset();
     lowerValueFormat_.Reset();
     topValueFormat_.Reset();
     labelFormat_.Reset();
@@ -391,7 +427,8 @@ void D2DRenderer::shutdown() noexcept
 HRESULT D2DRenderer::ensureDeviceResources(HWND window) noexcept
 {
     if (!d2dFactory_ || !dwriteFactory_ || !titleFormat_ || !labelFormat_
-        || !topValueFormat_ || !lowerValueFormat_ || !statusFormat_) {
+        || !topValueFormat_ || !lowerValueFormat_ || !compactValueFormat_
+        || !statusFormat_) {
         return E_UNEXPECTED;
     }
     if (renderTarget_ && renderTarget_->GetHwnd() == window) {
@@ -478,6 +515,8 @@ IDWriteTextFormat* D2DRenderer::formatForRole(PopupTextRole role) const noexcept
         return topValueFormat_.Get();
     case PopupTextRole::LowerValue:
         return lowerValueFormat_.Get();
+    case PopupTextRole::CompactValue:
+        return compactValueFormat_.Get();
     case PopupTextRole::Status:
         return statusFormat_.Get();
     }
