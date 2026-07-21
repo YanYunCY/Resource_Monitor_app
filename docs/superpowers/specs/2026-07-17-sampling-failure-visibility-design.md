@@ -1,5 +1,7 @@
 # Sampling Stop and Recovery Design
 
+> Historical design/implementation record reflecting its point-in-time scope; see README.md for current status.
+
 **Date:** 2026-07-17
 
 ## Goal

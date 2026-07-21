@@ -1,5 +1,7 @@
 # Windows CPU Usage Collector Implementation Plan
 
+> Historical design/implementation record reflecting its point-in-time scope; see README.md for current status.
+
 > Execute in order. New behavior follows RED -> GREEN. Record only observed verification evidence in `.superpowers/sdd/progress.md`.
 
 ## Task 1: Freeze the collector contract
