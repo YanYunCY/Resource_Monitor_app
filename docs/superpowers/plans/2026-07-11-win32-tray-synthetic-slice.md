@@ -1,5 +1,7 @@
 # Win32 Tray Synthetic Slice Implementation Plan
 
+> 历史设计/实施记录,反映编写时点的范围,不代表当前状态;当前状态见 README.md。未勾选的 `[ ]` 是冻结的执行前标记,对应工作已在后续提交完成。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在现有纯 C++20 核心上实现一个低资源占用的 Windows 原生托盘应用，以 Direct2D/DirectWrite 按需显示合成 CPU 使用率和 CPU 温度不可用状态。

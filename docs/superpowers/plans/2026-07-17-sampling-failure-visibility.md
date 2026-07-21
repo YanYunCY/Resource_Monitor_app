@@ -1,5 +1,7 @@
 # Sampling Stop and Recovery Implementation Plan
 
+> Historical design/implementation record reflecting its point-in-time scope; see README.md for current status.
+
 > Execute in order with observed RED -> GREEN evidence. After each implementation
 > task, run an independent spec-compliance review and an adversarial quality review.
 > Record only observed evidence in `.superpowers/sdd/progress.md`.

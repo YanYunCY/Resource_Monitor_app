@@ -1,5 +1,7 @@
 # Windows Memory Usage Implementation Plan
 
+> Historical design/implementation record reflecting its point-in-time scope; see README.md for current status.
+
 > Execute RED -> GREEN and record only observed evidence in
 > `.superpowers/sdd/progress.md`.
 
