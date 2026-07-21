@@ -12,6 +12,9 @@ struct MonitorDisplayState final {
     FormattedMetric cpuUsage;
     FormattedMetric memoryUsage;
     FormattedMetric cpuTemperature;
+    FormattedMetric gpuUsage;
+    FormattedMetric gpuDedicatedMemory;
+    FormattedMetric gpuTemperature;
     FormattedMetric systemDiskCapacity;
     FormattedMetric diskReadRate;
     FormattedMetric diskWriteRate;

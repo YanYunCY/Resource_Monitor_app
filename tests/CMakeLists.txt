@@ -123,6 +123,24 @@ if(WIN32)
         COMMAND windows_network_metric_provider_test
     )
 
+    add_executable(windows_gpu_metric_provider_test
+        windows_gpu_metric_provider_test.cpp
+    )
+    target_link_libraries(windows_gpu_metric_provider_test PRIVATE
+        ResourceMonitor::Win32Support
+    )
+    target_include_directories(windows_gpu_metric_provider_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    if(MSVC)
+        target_compile_options(windows_gpu_metric_provider_test PRIVATE /utf-8)
+    endif()
+    resource_monitor_enable_warnings(windows_gpu_metric_provider_test)
+    add_test(
+        NAME resource_monitor.windows_gpu_metric_provider_test
+        COMMAND windows_gpu_metric_provider_test
+    )
+
     if(RESOURCE_MONITOR_BUILD_WIN32_APP)
         add_executable(resource_monitor_win32_smoke_test win32_smoke_test.cpp)
         target_link_libraries(resource_monitor_win32_smoke_test PRIVATE

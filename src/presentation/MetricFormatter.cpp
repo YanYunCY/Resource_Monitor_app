@@ -17,6 +17,14 @@ FormattedMetric unavailableMetric(Availability availability)
     return {L"—", MetricFormatter::availabilityText(availability)};
 }
 
+FormattedMetric unavailableGpuMetric(Availability availability)
+{
+    if (availability == Availability::NotPresent) {
+        return {L"—", L"未检测到独立显卡"};
+    }
+    return unavailableMetric(availability);
+}
+
 const double& availableValue(const MetricSample& sample)
 {
     if (!sample.value().has_value()) {
@@ -32,6 +40,30 @@ FormattedMetric formatRatio(const MetricSample& sample)
     }
 
     const auto percent = std::lround(availableValue(sample) * 100.0);
+    return {std::to_wstring(percent) + L"%", L""};
+}
+
+FormattedMetric formatGpuRatio(const MetricSample& sample)
+{
+    if (sample.key() != MetricKey::GpuUsage || sample.unit() != Unit::Ratio) {
+        return unavailableMetric(Availability::TemporarilyUnavailable);
+    }
+    if (sample.availability() != Availability::Available) {
+        return unavailableGpuMetric(sample.availability());
+    }
+    if (!sample.value()) {
+        return unavailableMetric(Availability::TemporarilyUnavailable);
+    }
+
+    const double ratio = *sample.value();
+    if (!std::isfinite(ratio)
+        || ratio < 0.0
+        || std::signbit(ratio)
+        || ratio > 1.0) {
+        return unavailableMetric(Availability::TemporarilyUnavailable);
+    }
+
+    const auto percent = std::lround(ratio * 100.0);
     return {std::to_wstring(percent) + L"%", L""};
 }
 
@@ -103,35 +135,16 @@ bool isRateKey(MetricKey key) noexcept
         || key == MetricKey::NetworkSendBytesPerSecond;
 }
 
-} // namespace
-
-FormattedMetric MetricFormatter::formatCpuUsage(const MetricSample& sample)
-{
-    return formatRatio(sample);
-}
-
-FormattedMetric MetricFormatter::formatMemoryUsage(const MetricSample& sample)
-{
-    return formatRatio(sample);
-}
-
-FormattedMetric MetricFormatter::formatCpuTemperature(const MetricSample& sample)
-{
-    if (sample.availability() != Availability::Available) {
-        return unavailableMetric(sample.availability());
-    }
-
-    const auto degrees = std::lround(availableValue(sample));
-    return {std::to_wstring(degrees) + L" °C", L""};
-}
-
-FormattedMetric MetricFormatter::formatDiskCapacity(
+FormattedMetric formatCapacity(
     const MetricSample& used,
-    const MetricSample& total
+    const MetricSample& total,
+    MetricKey usedKey,
+    MetricKey totalKey,
+    bool gpu
 )
 {
-    if (used.key() != MetricKey::DiskUsedBytes
-        || total.key() != MetricKey::DiskTotalBytes
+    if (used.key() != usedKey
+        || total.key() != totalKey
         || used.unit() != Unit::Bytes
         || total.unit() != Unit::Bytes) {
         return temporaryMetric();
@@ -141,7 +154,9 @@ FormattedMetric MetricFormatter::formatDiskCapacity(
         || total.availability() != Availability::Available) {
         if (used.availability() == total.availability()
             && used.availability() != Availability::Available) {
-            return unavailableMetric(used.availability());
+            return gpu
+                ? unavailableGpuMetric(used.availability())
+                : unavailableMetric(used.availability());
         }
         return temporaryMetric();
     }
@@ -171,6 +186,61 @@ FormattedMetric MetricFormatter::formatDiskCapacity(
             + scale.suffix,
         L""
     };
+}
+
+} // namespace
+
+FormattedMetric MetricFormatter::formatCpuUsage(const MetricSample& sample)
+{
+    return formatRatio(sample);
+}
+
+FormattedMetric MetricFormatter::formatMemoryUsage(const MetricSample& sample)
+{
+    return formatRatio(sample);
+}
+
+FormattedMetric MetricFormatter::formatGpuUsage(const MetricSample& sample)
+{
+    return formatGpuRatio(sample);
+}
+
+FormattedMetric MetricFormatter::formatCpuTemperature(const MetricSample& sample)
+{
+    if (sample.availability() != Availability::Available) {
+        return unavailableMetric(sample.availability());
+    }
+
+    const auto degrees = std::lround(availableValue(sample));
+    return {std::to_wstring(degrees) + L" °C", L""};
+}
+
+FormattedMetric MetricFormatter::formatDiskCapacity(
+    const MetricSample& used,
+    const MetricSample& total
+)
+{
+    return formatCapacity(
+        used,
+        total,
+        MetricKey::DiskUsedBytes,
+        MetricKey::DiskTotalBytes,
+        false
+    );
+}
+
+FormattedMetric MetricFormatter::formatGpuDedicatedMemory(
+    const MetricSample& used,
+    const MetricSample& total
+)
+{
+    return formatCapacity(
+        used,
+        total,
+        MetricKey::GpuDedicatedMemoryUsedBytes,
+        MetricKey::GpuDedicatedMemoryTotalBytes,
+        true
+    );
 }
 
 FormattedMetric MetricFormatter::formatByteRate(const MetricSample& sample)

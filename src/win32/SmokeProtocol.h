@@ -11,7 +11,7 @@
 
 namespace resource_monitor::win32::smoke {
 
-inline constexpr std::uint32_t kProtocolVersion = 4U;
+inline constexpr std::uint32_t kProtocolVersion = 5U;
 inline constexpr int kInvalidArgumentsExitCode = 2;
 inline constexpr std::size_t kMaximumTokenLength = 32U;
 inline constexpr std::size_t kMetricTextLength = 32U;
@@ -20,6 +20,7 @@ inline constexpr UINT kToggleMessage = WM_APP + 11U;
 inline constexpr UINT kExitMessage = WM_APP + 12U;
 inline constexpr UINT kFaultMessage = WM_APP + 13U;
 inline constexpr UINT kRestartMessage = WM_APP + 14U;
+inline constexpr UINT kSnapshotTimestampMessage = WM_APP + 15U;
 inline constexpr wchar_t kHostClassName[] = L"ResourceMonitor.HostWindow";
 
 enum class ParseStatus {
@@ -69,6 +70,10 @@ struct SharedState final {
     std::array<wchar_t, kMetricTextLength> networkReceiveRateStatus{};
     std::array<wchar_t, kMetricTextLength> networkSendRateValue{};
     std::array<wchar_t, kMetricTextLength> networkSendRateStatus{};
+    std::array<wchar_t, kMetricTextLength> gpuUsageValue{};
+    std::array<wchar_t, kMetricTextLength> gpuUsageStatus{};
+    std::array<wchar_t, kMetricTextLength> gpuDedicatedMemoryValue{};
+    std::array<wchar_t, kMetricTextLength> gpuDedicatedMemoryStatus{};
 };
 
 [[nodiscard]] ParseResult parseCommandLine(const wchar_t* commandLine);

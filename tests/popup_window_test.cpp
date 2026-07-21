@@ -24,7 +24,7 @@ using namespace resource_monitor;
 using namespace resource_monitor::win32;
 
 constexpr float kPreferredWidthDip = 360.0F;
-constexpr float kPreferredHeightDip = 296.0F;
+constexpr float kPreferredHeightDip = 366.0F;
 constexpr int kMarginDip = 12;
 constexpr std::array<UINT, 4> kCaptureDpis{96u, 120u, 144u, 192u};
 
@@ -82,13 +82,13 @@ void testPureLayoutGeometry()
     test::require(layout.client.left == 0.0F && layout.client.top == 0.0F
                       && width(layout.client) == kPreferredWidthDip
                       && height(layout.client) == kPreferredHeightDip,
-                  "preferred popup layout must be exactly 360 x 296 DIP");
-    test::require(layout.metrics.size() == 8u && layout.separators.size() == 2u,
-                  "layout must expose eight metrics and two restrained separators");
+                  "preferred popup layout must be exactly 360 x 366 DIP");
+    test::require(layout.metrics.size() == 11u && layout.separators.size() == 3u,
+                  "layout must expose eleven metrics and three restrained separators");
     test::require(equals(layout.title, D2D1::RectF(12.0F, 4.0F, 348.0F, 28.0F)),
                   "title rectangle must remain stable inside the preferred client");
 
-    const std::array<PopupMetricLayout, 8> expectedMetrics{
+    const std::array<PopupMetricLayout, 11> expectedMetrics{
         PopupMetricLayout{
             D2D1::RectF(12.0F, 32.0F, 120.0F, 50.0F),
             D2D1::RectF(12.0F, 50.0F, 120.0F, 90.0F),
@@ -102,17 +102,21 @@ void testPureLayoutGeometry()
             D2D1::RectF(240.0F, 50.0F, 348.0F, 90.0F),
             D2D1::RectF(240.0F, 90.0F, 348.0F, 108.0F)},
         PopupMetricLayout{
-            D2D1::RectF(12.0F, 116.0F, 132.0F, 160.0F),
-            D2D1::RectF(132.0F, 116.0F, 348.0F, 142.0F),
-            D2D1::RectF(132.0F, 142.0F, 348.0F, 160.0F)},
+            D2D1::RectF(12.0F, 116.0F, 116.0F, 134.0F),
+            D2D1::RectF(12.0F, 134.0F, 116.0F, 160.0F),
+            D2D1::RectF(12.0F, 160.0F, 116.0F, 178.0F)},
         PopupMetricLayout{
-            D2D1::RectF(12.0F, 162.0F, 174.0F, 180.0F),
-            D2D1::RectF(12.0F, 180.0F, 174.0F, 206.0F),
-            D2D1::RectF(12.0F, 206.0F, 174.0F, 224.0F)},
+            D2D1::RectF(122.0F, 116.0F, 238.0F, 134.0F),
+            D2D1::RectF(122.0F, 134.0F, 238.0F, 160.0F),
+            D2D1::RectF(122.0F, 160.0F, 238.0F, 178.0F)},
         PopupMetricLayout{
-            D2D1::RectF(186.0F, 162.0F, 348.0F, 180.0F),
-            D2D1::RectF(186.0F, 180.0F, 348.0F, 206.0F),
-            D2D1::RectF(186.0F, 206.0F, 348.0F, 224.0F)},
+            D2D1::RectF(244.0F, 116.0F, 348.0F, 134.0F),
+            D2D1::RectF(244.0F, 134.0F, 348.0F, 160.0F),
+            D2D1::RectF(244.0F, 160.0F, 348.0F, 178.0F)},
+        PopupMetricLayout{
+            D2D1::RectF(12.0F, 186.0F, 132.0F, 230.0F),
+            D2D1::RectF(132.0F, 186.0F, 348.0F, 212.0F),
+            D2D1::RectF(132.0F, 212.0F, 348.0F, 230.0F)},
         PopupMetricLayout{
             D2D1::RectF(12.0F, 232.0F, 174.0F, 250.0F),
             D2D1::RectF(12.0F, 250.0F, 174.0F, 276.0F),
@@ -121,6 +125,14 @@ void testPureLayoutGeometry()
             D2D1::RectF(186.0F, 232.0F, 348.0F, 250.0F),
             D2D1::RectF(186.0F, 250.0F, 348.0F, 276.0F),
             D2D1::RectF(186.0F, 276.0F, 348.0F, 294.0F)},
+        PopupMetricLayout{
+            D2D1::RectF(12.0F, 302.0F, 174.0F, 320.0F),
+            D2D1::RectF(12.0F, 320.0F, 174.0F, 346.0F),
+            D2D1::RectF(12.0F, 346.0F, 174.0F, 364.0F)},
+        PopupMetricLayout{
+            D2D1::RectF(186.0F, 302.0F, 348.0F, 320.0F),
+            D2D1::RectF(186.0F, 320.0F, 348.0F, 346.0F),
+            D2D1::RectF(186.0F, 346.0F, 348.0F, 364.0F)},
     };
     for (std::size_t index = 0; index < expectedMetrics.size(); ++index) {
         test::require(equals(layout.metrics[index].label, expectedMetrics[index].label)
@@ -133,8 +145,17 @@ void testPureLayoutGeometry()
     test::require(equals(layout.separators[0],
                          D2D1::RectF(12.0F, 112.0F, 348.0F, 113.0F))
                       && equals(layout.separators[1],
-                                D2D1::RectF(12.0F, 228.0F, 348.0F, 229.0F)),
+                                D2D1::RectF(12.0F, 182.0F, 348.0F, 183.0F))
+                      && equals(layout.separators[2],
+                                D2D1::RectF(12.0F, 298.0F, 348.0F, 299.0F)),
                   "separator coordinates must match the frozen deterministic geometry");
+
+    test::require(popupMetricLabel(PopupMetricSlot::GpuUsage) == L"独显使用率"
+                      && popupMetricLabel(PopupMetricSlot::GpuDedicatedMemory)
+                          == L"独显显存"
+                      && popupMetricLabel(PopupMetricSlot::GpuTemperature)
+                          == L"独显温度",
+                  "production GPU labels must match the exact frozen UI strings");
 
     std::vector<D2D1_RECT_F> textRectangles;
     textRectangles.reserve(layout.metrics.size() * 3u);
@@ -142,7 +163,7 @@ void testPureLayoutGeometry()
         test::require(contains(layout.client, metric.label)
                           && contains(layout.client, metric.value)
                           && contains(layout.client, metric.status),
-                      "every label/value/status rectangle must stay inside 360 x 296 DIP");
+                      "every label/value/status rectangle must stay inside 360 x 366 DIP");
         test::require(!overlaps(metric.label, metric.value)
                           && !overlaps(metric.label, metric.status)
                           && !overlaps(metric.value, metric.status),
@@ -175,14 +196,27 @@ void testPureLayoutGeometry()
 
     const auto& capacity =
         layout.metrics[slotIndex(PopupMetricSlot::SystemDiskCapacity)];
+    const auto& gpuUsage = layout.metrics[slotIndex(PopupMetricSlot::GpuUsage)];
+    const auto& gpuMemory =
+        layout.metrics[slotIndex(PopupMetricSlot::GpuDedicatedMemory)];
+    const auto& gpuTemperature =
+        layout.metrics[slotIndex(PopupMetricSlot::GpuTemperature)];
     const auto& diskRead = layout.metrics[slotIndex(PopupMetricSlot::DiskRead)];
     const auto& diskWrite = layout.metrics[slotIndex(PopupMetricSlot::DiskWrite)];
     const auto& networkReceive =
         layout.metrics[slotIndex(PopupMetricSlot::NetworkReceive)];
     const auto& networkSend = layout.metrics[slotIndex(PopupMetricSlot::NetworkSend)];
+    test::require(gpuUsage.label.top == gpuMemory.label.top
+                      && gpuMemory.label.top == gpuTemperature.label.top
+                      && width(gpuUsage.label) == width(gpuTemperature.label)
+                      && width(gpuMemory.label) > width(gpuUsage.label)
+                      && gpuUsage.label.right <= gpuMemory.label.left
+                      && gpuMemory.label.right <= gpuTemperature.label.left,
+                  "GPU band must use equal side cells and a wider center VRAM cell");
     test::require(capacity.label.left == cpu.label.left
                       && capacity.label.right <= capacity.value.left
-                      && capacity.value.right == temperature.label.right,
+                      && capacity.value.right == temperature.label.right
+                      && capacity.label.top == 186.0F,
                   "system capacity must use one full-width label/value line");
     test::require(diskRead.label.top == diskWrite.label.top
                       && diskRead.label.right <= diskWrite.label.left,
@@ -191,9 +225,10 @@ void testPureLayoutGeometry()
                       && networkReceive.label.right <= networkSend.label.left
                       && networkReceive.label.top > diskRead.label.top,
                   "network receive/send must occupy the lower half-width row");
-    test::require(layout.separators[0].top < capacity.label.top
-                      && layout.separators[1].top < networkReceive.label.top,
-                  "separators must preserve the three unframed visual groups");
+    test::require(layout.separators[0].top < gpuUsage.label.top
+                      && layout.separators[1].top < capacity.label.top
+                      && layout.separators[2].top < networkReceive.label.top,
+                  "separators must preserve the four unframed visual groups");
 }
 
 void requirePlacementContained(const PopupPlacement& placement, const RECT& workArea)
@@ -220,7 +255,7 @@ void testDpiPlacementAndFallback()
         const auto placement = popupPlacement(workArea, dpi);
         test::require(placement.pixelWidth == static_cast<UINT>(scaleDip(360, dpi))
                           && placement.pixelHeight
-                              == static_cast<UINT>(scaleDip(296, dpi)),
+                              == static_cast<UINT>(scaleDip(366, dpi)),
                       "supported DPI must preserve the preferred DIP client size");
         test::require(!placement.clipsPreferredContent,
                       "large work area must not enter fallback clipping");
@@ -232,6 +267,25 @@ void testDpiPlacementAndFallback()
                               - (placement.y + static_cast<LONG>(placement.pixelHeight))
                           == scaleDip(kMarginDip, dpi),
                       "supported work area must preserve the exact 12-DIP margin");
+    }
+
+    for (const UINT dpi : kCaptureDpis) {
+        const RECT boundaryWorkArea{
+            -scaleDip(384, dpi),
+            -scaleDip(390, dpi),
+            0,
+            0,
+        };
+        const auto boundary = popupPlacement(boundaryWorkArea, dpi);
+        test::require(boundary.pixelWidth == static_cast<UINT>(scaleDip(360, dpi))
+                          && boundary.pixelHeight
+                              == static_cast<UINT>(scaleDip(366, dpi))
+                          && !boundary.clipsPreferredContent,
+                      "384 x 390 effective DIP must preserve preferred GPU layout");
+        requirePlacementContained(boundary, boundaryWorkArea);
+        test::require(boundary.x == boundaryWorkArea.left + scaleDip(12, dpi)
+                          && boundary.y == boundaryWorkArea.top + scaleDip(12, dpi),
+                      "boundary work area must preserve the exact 12-DIP margin");
     }
 
     for (const UINT dpi : kCaptureDpis) {
@@ -299,6 +353,9 @@ void testNativeWindowLifecycleAndPreferredSize()
     state.cpuUsage = unavailable;
     state.memoryUsage = unavailable;
     state.cpuTemperature = unavailable;
+    state.gpuUsage = FormattedMetric{L"—", L"未检测到独立显卡"};
+    state.gpuDedicatedMemory = FormattedMetric{L"—", L"未检测到独立显卡"};
+    state.gpuTemperature = FormattedMetric{L"—", L"不支持"};
     state.systemDiskCapacity = unavailable;
     state.diskReadRate = unavailable;
     state.diskWriteRate = unavailable;
@@ -348,7 +405,7 @@ void testNativeWindowLifecycleAndPreferredSize()
     test::require(GetClientRect(popupHandle, &clientRect) != FALSE,
                   "native popup client rectangle must be observable");
     test::require(clientRect.right - clientRect.left == scaleDip(360, dpi)
-                      && clientRect.bottom - clientRect.top == scaleDip(296, dpi),
+                      && clientRect.bottom - clientRect.top == scaleDip(366, dpi),
                   "native popup must apply the preferred client size at its actual DPI");
 
     const HMONITOR monitor = MonitorFromWindow(popupHandle, MONITOR_DEFAULTTONEAREST);
@@ -434,6 +491,9 @@ void testNativeWindowLifecycleAndPreferredSize()
     state.cpuUsage = unavailable;
     state.memoryUsage = unavailable;
     state.cpuTemperature = unavailable;
+    state.gpuUsage = FormattedMetric{L"—", L"未检测到独立显卡"};
+    state.gpuDedicatedMemory = FormattedMetric{L"—", L"未检测到独立显卡"};
+    state.gpuTemperature = FormattedMetric{L"—", L"不支持"};
     state.systemDiskCapacity = unavailable;
     state.diskReadRate = unavailable;
     state.diskWriteRate = unavailable;
@@ -449,6 +509,9 @@ void testNativeWindowLifecycleAndPreferredSize()
     state.cpuUsage = FormattedMetric{L"100%", {}};
     state.memoryUsage = FormattedMetric{L"100%", {}};
     state.cpuTemperature = FormattedMetric{L"999 °C", {}};
+    state.gpuUsage = FormattedMetric{L"100%", {}};
+    state.gpuDedicatedMemory = FormattedMetric{L"1023.9 / 1023.9 GiB", {}};
+    state.gpuTemperature = FormattedMetric{L"—", L"不支持"};
     state.systemDiskCapacity = FormattedMetric{L"1023.9 / 1023.9 GiB", {}};
     state.diskReadRate = FormattedMetric{L"9999.9 GiB/s", {}};
     state.diskWriteRate = FormattedMetric{L"9999.9 GiB/s", {}};
@@ -464,6 +527,8 @@ void testNativeWindowLifecycleAndPreferredSize()
     state.cpuUsage.statusText = L"暂时不可用";
     state.memoryUsage.statusText = L"暂时不可用";
     state.cpuTemperature.statusText = L"暂时不可用";
+    state.gpuUsage.statusText = L"暂时不可用";
+    state.gpuDedicatedMemory.statusText = L"暂时不可用";
     state.systemDiskCapacity.statusText = L"暂时不可用";
     state.diskReadRate.statusText = L"暂时不可用";
     state.diskWriteRate.statusText = L"暂时不可用";
@@ -472,12 +537,15 @@ void testNativeWindowLifecycleAndPreferredSize()
     return state;
 }
 
-[[nodiscard]] std::array<std::wstring_view, 8> longestValues()
+[[nodiscard]] std::array<std::wstring_view, 11> longestValues()
 {
     return {
         L"100%",
         L"100%",
         L"999 °C",
+        L"100%",
+        L"1023.9 / 1023.9 GiB",
+        L"—",
         L"1023.9 / 1023.9 GiB",
         L"9999.9 GiB/s",
         L"9999.9 GiB/s",
@@ -522,6 +590,8 @@ void requireTextFits(D2DRenderer& renderer, const PopupLayout& layout)
 
         const auto valueRole = index < 3u
             ? PopupTextRole::TopValue
+            : index == slotIndex(PopupMetricSlot::GpuDedicatedMemory)
+            ? PopupTextRole::CompactValue
             : PopupTextRole::LowerValue;
         test::require(SUCCEEDED(renderer.measureText(values[index], valueRole, metrics)),
                       "production DirectWrite longest-value measurement must succeed");
@@ -544,6 +614,21 @@ void requireTextFits(D2DRenderer& renderer, const PopupLayout& layout)
                               && metrics.height <= height(metric.status),
                           "every longest unavailable status must fit every status rectangle");
         }
+    }
+
+
+    DWRITE_TEXT_METRICS noGpuMetrics{};
+    for (const auto slot : {
+             PopupMetricSlot::GpuUsage,
+             PopupMetricSlot::GpuDedicatedMemory,
+         }) {
+        const auto& metric = layout.metrics[slotIndex(slot)];
+        test::require(SUCCEEDED(renderer.measureText(
+                          L"未检测到独立显卡", PopupTextRole::Status, noGpuMetrics))
+                          && noGpuMetrics.widthIncludingTrailingWhitespace
+                              <= width(metric.status)
+                          && noGpuMetrics.height <= height(metric.status),
+                      "exact no-dGPU status must fit GPU usage and VRAM cells");
     }
 }
 
@@ -635,8 +720,12 @@ void requireValueRegionPixels(
                       "numeric render must populate every label rectangle");
         test::require(foregroundPixels(pixels, metric.value, dpi) >= 8u,
                       "numeric render must populate every longest-value rectangle");
-        test::require(foregroundPixels(pixels, metric.status, dpi) == 0u,
-                      "numeric render must leave empty status rectangles untouched");
+        const bool fixedCapability = &metric
+            == &layout.metrics[slotIndex(PopupMetricSlot::GpuTemperature)];
+        test::require(fixedCapability
+                          ? foregroundPixels(pixels, metric.status, dpi) >= 8u
+                          : foregroundPixels(pixels, metric.status, dpi) == 0u,
+                      "numeric render must show only the fixed GPU temperature status");
     }
 }
 
@@ -673,9 +762,14 @@ struct RenderSurface final {
                       surface.bitmap.Get(), properties, surface.target.GetAddressOf())),
                   "capture mode must create a Direct2D WIC render target");
     const D2D1_SIZE_F dipSize = surface.target->GetSize();
-    test::require(std::abs(dipSize.width - kPreferredWidthDip) < 0.01F
-                      && std::abs(dipSize.height - kPreferredHeightDip) < 0.01F,
-                  "DPI-sized WIC target must preserve the 360 x 296 DIP viewport");
+    const float roundingTolerance = 0.5F
+        * static_cast<float>(USER_DEFAULT_SCREEN_DPI)
+        / static_cast<float>(dpi)
+        + 0.01F;
+    test::require(std::abs(dipSize.width - kPreferredWidthDip) <= roundingTolerance
+                      && std::abs(dipSize.height - kPreferredHeightDip)
+                          <= roundingTolerance,
+                  "DPI-sized WIC target must preserve the 360 x 366 DIP viewport");
     return surface;
 }
 
@@ -756,7 +850,7 @@ int capturePngs(const std::filesystem::path& directory)
     for (const UINT dpi : kCaptureDpis) {
         requireTextFits(renderer, layout);
         const UINT pixelWidth = static_cast<UINT>(scaleDip(360, dpi));
-        const UINT pixelHeight = static_cast<UINT>(scaleDip(296, dpi));
+        const UINT pixelHeight = static_cast<UINT>(scaleDip(366, dpi));
 
         auto numericSurface = createRenderSurface(
             wicFactory.Get(), d2dFactory.Get(), pixelWidth, pixelHeight, dpi);

@@ -10,6 +10,24 @@
 #include <string>
 #include <string_view>
 
+namespace resource_monitor {
+
+struct MetricSampleTestAccess final {
+    static MetricSample availableWithoutValue(MetricKey key, Unit unit)
+    {
+        return MetricSample(
+            key,
+            std::nullopt,
+            unit,
+            Availability::Available,
+            "test",
+            MetricSample::Timestamp{}
+        );
+    }
+};
+
+} // namespace resource_monitor
+
 namespace {
 
 using resource_monitor::Availability;
@@ -153,6 +171,200 @@ void testCapacityFormatting()
         L"",
         "the longest capacity string must remain available"
     );
+}
+
+void testGpuUsageFormatting()
+{
+    using resource_monitor::MetricFormatter;
+
+    requireFormatted(
+        MetricFormatter::formatGpuUsage(sample(MetricKey::GpuUsage, 0.0, Unit::Ratio)),
+        L"0%", L"", "real zero GPU usage must remain available"
+    );
+    requireFormatted(
+        MetricFormatter::formatGpuUsage(sample(MetricKey::GpuUsage, 0.625, Unit::Ratio)),
+        L"63%", L"", "GPU usage must use existing whole-percent rounding"
+    );
+    requireFormatted(
+        MetricFormatter::formatGpuUsage(sample(MetricKey::GpuUsage, 1.0, Unit::Ratio)),
+        L"100%", L"", "full GPU usage must render as one hundred percent"
+    );
+
+    constexpr std::array unavailableStates{
+        Availability::WarmingUp,
+        Availability::NotSupported,
+        Availability::NotPresent,
+        Availability::PermissionDenied,
+        Availability::TemporarilyUnavailable,
+        Availability::TimedOut,
+        Availability::Stale,
+        Availability::SamplingStopped,
+    };
+    for (const Availability state : unavailableStates) {
+        const std::wstring expectedStatus = state == Availability::NotPresent
+            ? L"未检测到独立显卡"
+            : MetricFormatter::availabilityText(state);
+        requireFormatted(
+            MetricFormatter::formatGpuUsage(missing(
+                MetricKey::GpuUsage, Unit::Ratio, state)),
+            L"—", expectedStatus,
+            "GPU usage must preserve every explicit unavailable state"
+        );
+    }
+
+    requireTemporary(MetricFormatter::formatGpuUsage(sample(
+        MetricKey::CpuUsage, 0.5, Unit::Ratio)));
+    requireTemporary(MetricFormatter::formatGpuUsage(sample(
+        MetricKey::GpuUsage, 0.5, Unit::Bytes)));
+    requireTemporary(MetricFormatter::formatGpuUsage(missing(
+        MetricKey::CpuUsage, Unit::Ratio, Availability::NotPresent)));
+    requireTemporary(MetricFormatter::formatGpuUsage(missing(
+        MetricKey::GpuUsage, Unit::Bytes, Availability::NotPresent)));
+    requireTemporary(MetricFormatter::formatGpuUsage(
+        resource_monitor::MetricSampleTestAccess::availableWithoutValue(
+            MetricKey::GpuUsage, Unit::Ratio)));
+    for (const double malformed : {
+             -0.0,
+             -0.01,
+             std::numeric_limits<double>::quiet_NaN(),
+             std::numeric_limits<double>::infinity(),
+             std::nextafter(1.0, std::numeric_limits<double>::infinity()),
+         }) {
+        requireTemporary(MetricFormatter::formatGpuUsage(sample(
+            MetricKey::GpuUsage, malformed, Unit::Ratio)));
+    }
+}
+
+void testGpuDedicatedMemoryFormatting()
+{
+    using resource_monitor::MetricFormatter;
+
+    const auto capacity = [](double used, double total) {
+        return MetricFormatter::formatGpuDedicatedMemory(
+            sample(MetricKey::GpuDedicatedMemoryUsedBytes, used, Unit::Bytes),
+            sample(MetricKey::GpuDedicatedMemoryTotalBytes, total, Unit::Bytes)
+        );
+    };
+
+    requireFormatted(capacity(0.0, 1023.0), L"0 / 1023 B", L"",
+                     "real zero dedicated usage must remain available");
+    requireFormatted(capacity(512.0, 1024.0), L"0.5 / 1 KiB", L"",
+                     "GPU capacity must share the total-selected IEC unit");
+    requireFormatted(capacity(1280.0, 1536.0), L"1.3 / 1.5 KiB", L"",
+                     "GPU capacity must reuse disk capacity grammar");
+
+    struct Transition final {
+        double bytes;
+        std::wstring_view unit;
+    };
+    constexpr double kib = 1024.0;
+    constexpr double mib = kib * 1024.0;
+    constexpr double gib = mib * 1024.0;
+    constexpr double tib = gib * 1024.0;
+    constexpr double pib = tib * 1024.0;
+    constexpr double eib = pib * 1024.0;
+    constexpr std::array transitions{
+        Transition{1.0, L"B"},
+        Transition{kib, L"KiB"},
+        Transition{mib, L"MiB"},
+        Transition{gib, L"GiB"},
+        Transition{tib, L"TiB"},
+        Transition{pib, L"PiB"},
+        Transition{eib, L"EiB"},
+    };
+    for (const auto& transition : transitions) {
+        requireFormatted(
+            capacity(transition.bytes, transition.bytes),
+            L"1 / 1 " + std::wstring(transition.unit), L"",
+            "GPU capacity must preserve every inclusive IEC transition"
+        );
+    }
+    for (std::size_t index = 1; index < transitions.size(); ++index) {
+        const double below = std::nextafter(transitions[index].bytes, 0.0);
+        requireFormatted(
+            capacity(below, below),
+            L"1024 / 1024 " + std::wstring(transitions[index - 1U].unit), L"",
+            "GPU capacity below an IEC threshold must retain the lower unit"
+        );
+    }
+
+    const double maximumBytes = static_cast<double>(
+        (std::numeric_limits<std::uint64_t>::max)()
+    );
+    requireFormatted(capacity(maximumBytes, maximumBytes), L"16 / 16 EiB", L"",
+                     "maximum byte-domain GPU capacity must remain available");
+    requireFormatted(capacity(1023.9 * gib, 1023.9 * gib),
+                     L"1023.9 / 1023.9 GiB", L"",
+                     "longest GPU capacity string must remain available");
+
+    constexpr std::array unavailableStates{
+        Availability::WarmingUp,
+        Availability::NotSupported,
+        Availability::NotPresent,
+        Availability::PermissionDenied,
+        Availability::TemporarilyUnavailable,
+        Availability::TimedOut,
+        Availability::Stale,
+        Availability::SamplingStopped,
+    };
+    for (const Availability state : unavailableStates) {
+        const std::wstring expectedStatus = state == Availability::NotPresent
+            ? L"未检测到独立显卡"
+            : MetricFormatter::availabilityText(state);
+        requireFormatted(
+            MetricFormatter::formatGpuDedicatedMemory(
+                missing(MetricKey::GpuDedicatedMemoryUsedBytes, Unit::Bytes, state),
+                missing(MetricKey::GpuDedicatedMemoryTotalBytes, Unit::Bytes, state)
+            ),
+            L"—", expectedStatus,
+            "matching unavailable GPU capacity samples must preserve their state"
+        );
+    }
+
+    const auto validUsed = sample(
+        MetricKey::GpuDedicatedMemoryUsedBytes, 1.0, Unit::Bytes);
+    const auto validTotal = sample(
+        MetricKey::GpuDedicatedMemoryTotalBytes, 2.0, Unit::Bytes);
+    requireTemporary(MetricFormatter::formatGpuDedicatedMemory(
+        sample(MetricKey::DiskUsedBytes, 1.0, Unit::Bytes), validTotal));
+    requireTemporary(MetricFormatter::formatGpuDedicatedMemory(
+        validUsed, sample(MetricKey::DiskTotalBytes, 2.0, Unit::Bytes)));
+    requireTemporary(MetricFormatter::formatGpuDedicatedMemory(
+        missing(MetricKey::DiskUsedBytes, Unit::Bytes, Availability::NotPresent),
+        missing(MetricKey::GpuDedicatedMemoryTotalBytes, Unit::Bytes,
+                Availability::NotPresent)));
+    requireTemporary(MetricFormatter::formatGpuDedicatedMemory(
+        missing(MetricKey::GpuDedicatedMemoryUsedBytes, Unit::Ratio,
+                Availability::NotPresent),
+        missing(MetricKey::GpuDedicatedMemoryTotalBytes, Unit::Bytes,
+                Availability::NotPresent)));
+    requireTemporary(MetricFormatter::formatGpuDedicatedMemory(
+        sample(MetricKey::GpuDedicatedMemoryUsedBytes, 1.0, Unit::Ratio), validTotal));
+    requireTemporary(MetricFormatter::formatGpuDedicatedMemory(
+        validUsed,
+        sample(MetricKey::GpuDedicatedMemoryTotalBytes, 2.0, Unit::Ratio)));
+    requireTemporary(MetricFormatter::formatGpuDedicatedMemory(
+        validUsed,
+        resource_monitor::MetricSampleTestAccess::availableWithoutValue(
+            MetricKey::GpuDedicatedMemoryTotalBytes, Unit::Bytes)));
+    requireTemporary(MetricFormatter::formatGpuDedicatedMemory(
+        missing(MetricKey::GpuDedicatedMemoryUsedBytes, Unit::Bytes,
+                Availability::WarmingUp),
+        missing(MetricKey::GpuDedicatedMemoryTotalBytes, Unit::Bytes,
+                Availability::PermissionDenied)));
+    requireTemporary(MetricFormatter::formatGpuDedicatedMemory(
+        validUsed,
+        missing(MetricKey::GpuDedicatedMemoryTotalBytes, Unit::Bytes,
+                Availability::NotPresent)));
+    requireTemporary(capacity(3.0, 2.0));
+    requireTemporary(capacity(-0.0, 2.0));
+    requireTemporary(capacity(-1.0, 2.0));
+    requireTemporary(capacity(0.0, 0.0));
+    requireTemporary(capacity(std::numeric_limits<double>::quiet_NaN(), 2.0));
+    requireTemporary(capacity(0.0, std::numeric_limits<double>::infinity()));
+    const double aboveMaximum = std::nextafter(
+        maximumBytes, std::numeric_limits<double>::infinity());
+    requireTemporary(capacity(aboveMaximum, aboveMaximum));
 }
 
 void testRateFormatting()
@@ -421,6 +633,8 @@ int main()
     }
 
     testCapacityFormatting();
+    testGpuUsageFormatting();
+    testGpuDedicatedMemoryFormatting();
     testRateFormatting();
     testMalformedByteTelemetry();
     testFormattingIgnoresGlobalLocale();

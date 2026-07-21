@@ -15,7 +15,10 @@ enum class MetricKey {
     DiskReadBytesPerSecond,
     DiskWriteBytesPerSecond,
     NetworkReceiveBytesPerSecond,
-    NetworkSendBytesPerSecond
+    NetworkSendBytesPerSecond,
+    GpuUsage,
+    GpuDedicatedMemoryUsedBytes,
+    GpuDedicatedMemoryTotalBytes
 };
 
 enum class Unit {
@@ -65,6 +68,8 @@ public:
     [[nodiscard]] Timestamp timestamp() const noexcept;
 
 private:
+    friend struct MetricSampleTestAccess;
+
     MetricSample(
         MetricKey key,
         std::optional<double> value,

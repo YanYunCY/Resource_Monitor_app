@@ -15,14 +15,14 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-if (-not ('ResourceMonitorSmokeV4.Native' -as [type])) {
+if (-not ('ResourceMonitorSmokeV5.Native' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-namespace ResourceMonitorSmokeV4
+namespace ResourceMonitorSmokeV5
 {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     public struct SharedState
@@ -72,6 +72,14 @@ namespace ResourceMonitorSmokeV4
         public string NetworkSendRateValue;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
         public string NetworkSendRateStatus;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string GpuUsageValue;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string GpuUsageStatus;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string GpuDedicatedMemoryValue;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string GpuDedicatedMemoryStatus;
     }
 
     public static class Native
@@ -216,7 +224,11 @@ namespace ResourceMonitorSmokeV4
                 NetworkReceiveRateValue = "network-receive-value",
                 NetworkReceiveRateStatus = "network-receive-status",
                 NetworkSendRateValue = "network-send-value",
-                NetworkSendRateStatus = "network-send-status"
+                NetworkSendRateStatus = "network-send-status",
+                GpuUsageValue = "gpu-usage-value",
+                GpuUsageStatus = "gpu-usage-status",
+                GpuDedicatedMemoryValue = "gpu-memory-value",
+                GpuDedicatedMemoryStatus = "gpu-memory-status"
             };
             IntPtr memory = Marshal.AllocHGlobal(Marshal.SizeOf<SharedState>());
             try
@@ -232,7 +244,11 @@ namespace ResourceMonitorSmokeV4
                     || copy.NetworkReceiveRateValue != source.NetworkReceiveRateValue
                     || copy.NetworkReceiveRateStatus != source.NetworkReceiveRateStatus
                     || copy.NetworkSendRateValue != source.NetworkSendRateValue
-                    || copy.NetworkSendRateStatus != source.NetworkSendRateStatus)
+                    || copy.NetworkSendRateStatus != source.NetworkSendRateStatus
+                    || copy.GpuUsageValue != source.GpuUsageValue
+                    || copy.GpuUsageStatus != source.GpuUsageStatus
+                    || copy.GpuDedicatedMemoryValue != source.GpuDedicatedMemoryValue
+                    || copy.GpuDedicatedMemoryStatus != source.GpuDedicatedMemoryStatus)
                 {
                     throw new InvalidOperationException(
                         "SharedState metric field round-trip mismatch");
@@ -257,11 +273,11 @@ $messages = @{
 }
 
 function Assert-SharedStateAbi {
-    $expectedSize = 1088
+    $expectedSize = 1344
     if ([IntPtr]::Size -ne 8) {
         throw "ResourceMonitor smoke ABI requires a 64-bit PowerShell process"
     }
-    $actualSize = [ResourceMonitorSmokeV4.Native]::SharedStateSize()
+    $actualSize = [ResourceMonitorSmokeV5.Native]::SharedStateSize()
     if ($actualSize -ne $expectedSize) {
         throw "unexpected SharedState size: expected=$expectedSize actual=$actualSize"
     }
@@ -295,14 +311,18 @@ function Assert-SharedStateAbi {
         NetworkReceiveRateStatus = 896
         NetworkSendRateValue = 960
         NetworkSendRateStatus = 1024
+        GpuUsageValue = 1088
+        GpuUsageStatus = 1152
+        GpuDedicatedMemoryValue = 1216
+        GpuDedicatedMemoryStatus = 1280
     }
     foreach ($entry in $offsets.GetEnumerator()) {
-        $actual = [ResourceMonitorSmokeV4.Native]::SharedStateOffset($entry.Key)
+        $actual = [ResourceMonitorSmokeV5.Native]::SharedStateOffset($entry.Key)
         if ($actual -ne $entry.Value) {
             throw "unexpected SharedState offset for $($entry.Key): expected=$($entry.Value) actual=$actual"
         }
     }
-    [ResourceMonitorSmokeV4.Native]::ValidateMetricRoundTrip()
+    [ResourceMonitorSmokeV5.Native]::ValidateMetricRoundTrip()
 }
 
 function ConvertFrom-CodePoints {
@@ -314,6 +334,9 @@ $EmDash = ConvertFrom-CodePoints @(0x2014)
 $StatusWarmingUp = ConvertFrom-CodePoints @(0x6B63, 0x5728, 0x51C6, 0x5907)
 $StatusNotSupported = ConvertFrom-CodePoints @(0x4E0D, 0x652F, 0x6301)
 $StatusNotPresent = ConvertFrom-CodePoints @(0x672A, 0x68C0, 0x6D4B, 0x5230)
+$StatusNoDiscreteGpu = ConvertFrom-CodePoints @(
+    0x672A, 0x68C0, 0x6D4B, 0x5230, 0x72EC, 0x7ACB, 0x663E, 0x5361
+)
 $StatusPermissionDenied = ConvertFrom-CodePoints @(0x6743, 0x9650, 0x4E0D, 0x8DB3)
 $StatusTemporary = ConvertFrom-CodePoints @(0x6682, 0x65F6, 0x4E0D, 0x53EF, 0x7528)
 $StatusTimedOut = ConvertFrom-CodePoints @(0x8D85, 0x65F6)
@@ -340,6 +363,14 @@ function Test-LegalPresentation {
         (Test-ExplicitUnavailable -Value $Value -Status $Status)
 }
 
+function Test-LegalGpuPresentation {
+    param([string]$Value, [string]$Status, [string]$Pattern)
+    return (($Value -cmatch $Pattern) -and [string]::IsNullOrEmpty($Status)) -or
+        ((Test-ExplicitUnavailable -Value $Value -Status $Status) -and
+            $Status -ne $StatusNotPresent) -or
+        ($Value -eq $EmDash -and $Status -eq $StatusNoDiscreteGpu)
+}
+
 function Test-AtomicRatePair {
     param(
         [string]$LeftValue,
@@ -361,13 +392,24 @@ function Assert-PresentationGrammar {
     $capacity = '^[0-9]+(?:\.[0-9])? / [0-9]+(?:\.[0-9])? (?:B|KiB|MiB|GiB|TiB|PiB|EiB)$'
     $rate = '^[0-9]+(?:\.[0-9])? (?:B|KiB|MiB|GiB)/s$'
     $temperature = '^-?[0-9]+ \u00B0C$'
+    $gpuUsage = '^(?:0|[1-9][0-9]?|100)%$'
     $degree = [char]0x00B0
     if (-not (Test-LegalPresentation '1 / 2 GiB' '' $capacity) -or
         (Test-LegalPresentation '1 / 2 gib' '' $capacity) -or
         -not (Test-LegalPresentation '1.5 KiB/s' '' $rate) -or
         (Test-LegalPresentation '1.5 kib/s' '' $rate) -or
         -not (Test-LegalPresentation "42 $($degree)C" '' $temperature) -or
-        (Test-LegalPresentation "42 $($degree)c" '' $temperature)) {
+        (Test-LegalPresentation "42 $($degree)c" '' $temperature) -or
+        -not (Test-LegalGpuPresentation '0%' '' $gpuUsage) -or
+        -not (Test-LegalGpuPresentation '100%' '' $gpuUsage) -or
+        (Test-LegalGpuPresentation '-1%' '' $gpuUsage) -or
+        (Test-LegalGpuPresentation '101%' '' $gpuUsage) -or
+        (Test-LegalGpuPresentation 'NaN%' '' $gpuUsage) -or
+        -not (Test-LegalGpuPresentation '0 / 8 GiB' '' $capacity) -or
+        (Test-LegalGpuPresentation '-1 / 8 GiB' '' $capacity) -or
+        (Test-LegalGpuPresentation 'NaN / 8 GiB' '' $capacity) -or
+        -not (Test-LegalGpuPresentation $EmDash $StatusNoDiscreteGpu $gpuUsage) -or
+        (Test-LegalGpuPresentation $EmDash $StatusNotPresent $gpuUsage)) {
         throw 'case-sensitive telemetry grammar self-test failed'
     }
 }
@@ -376,15 +418,15 @@ Assert-SharedStateAbi
 Assert-PresentationGrammar
 if ($Command -eq 'ValidateAbi') {
     [pscustomobject]@{
-        ProtocolVersion = 4
-        SharedStateSize = 1088
+        ProtocolVersion = 5
+        SharedStateSize = 1344
         AbiValid = $true
         GrammarValid = $true
     }
     return
 }
 
-$window = [ResourceMonitorSmokeV4.Native]::FindWindowW(
+$window = [ResourceMonitorSmokeV5.Native]::FindWindowW(
     'ResourceMonitor.HostWindow',
     "Resource Monitor Smoke $Token"
 )
@@ -392,8 +434,8 @@ if ($window -eq [IntPtr]::Zero) {
     throw "ResourceMonitor smoke window was not found for token $Token"
 }
 
-$cookie = [ResourceMonitorSmokeV4.Native]::DeriveCookie($Token)
-$result = [ResourceMonitorSmokeV4.Native]::Send(
+$cookie = [ResourceMonitorSmokeV5.Native]::DeriveCookie($Token)
+$result = [ResourceMonitorSmokeV5.Native]::Send(
     $window,
     $messages[$Command],
     $cookie,
@@ -401,14 +443,14 @@ $result = [ResourceMonitorSmokeV4.Native]::Send(
 )
 
 if ($Command -eq 'Query') {
-    if ($result -ne 4) {
-        throw "expected protocol version 4, got $result"
+    if ($result -ne 5) {
+        throw "expected protocol version 5, got $result"
     }
-    $state = [ResourceMonitorSmokeV4.Native]::ReadState(
+    $state = [ResourceMonitorSmokeV5.Native]::ReadState(
         "Local\ResourceMonitor.Smoke.$Token"
     )
-    $expectedSize = [ResourceMonitorSmokeV4.Native]::SharedStateSize()
-    if ($state.Size -ne $expectedSize -or $state.Version -ne 4) {
+    $expectedSize = [ResourceMonitorSmokeV5.Native]::SharedStateSize()
+    if ($state.Size -ne $expectedSize -or $state.Version -ne 5) {
         throw "unexpected shared state contract: size=$($state.Size), version=$($state.Version)"
     }
 
@@ -426,7 +468,11 @@ if ($Command -eq 'Query') {
         $state.NetworkReceiveRateValue -eq $EmDash -and
             $state.NetworkReceiveRateStatus -eq $StatusSamplingStopped -and
         $state.NetworkSendRateValue -eq $EmDash -and
-            $state.NetworkSendRateStatus -eq $StatusSamplingStopped
+            $state.NetworkSendRateStatus -eq $StatusSamplingStopped -and
+        $state.GpuUsageValue -eq $EmDash -and
+            $state.GpuUsageStatus -eq $StatusSamplingStopped -and
+        $state.GpuDedicatedMemoryValue -eq $EmDash -and
+            $state.GpuDedicatedMemoryStatus -eq $StatusSamplingStopped
 
     $capacityPattern = '^[0-9]+(?:\.[0-9])? / [0-9]+(?:\.[0-9])? (?:B|KiB|MiB|GiB|TiB|PiB|EiB)$'
     $cpuLegal = (Test-LegalPresentation $state.CpuUsageValue $state.CpuUsageStatus '^[0-9]+%$')
@@ -436,6 +482,13 @@ if ($Command -eq 'Query') {
         $state.SystemDiskCapacityStatus -ne $StatusWarmingUp
     $diskLegal = (Test-AtomicRatePair $state.DiskReadRateValue $state.DiskReadRateStatus $state.DiskWriteRateValue $state.DiskWriteRateStatus)
     $networkLegal = (Test-AtomicRatePair $state.NetworkReceiveRateValue $state.NetworkReceiveRateStatus $state.NetworkSendRateValue $state.NetworkSendRateStatus)
+    $gpuUsageLegal = (Test-LegalGpuPresentation $state.GpuUsageValue $state.GpuUsageStatus '^(?:0|[1-9][0-9]?|100)%$')
+    $gpuMemoryLegal = (Test-LegalGpuPresentation $state.GpuDedicatedMemoryValue $state.GpuDedicatedMemoryStatus $capacityPattern)
+    $gpuUsageNoDiscrete = $state.GpuUsageValue -eq $EmDash -and
+        $state.GpuUsageStatus -eq $StatusNoDiscreteGpu
+    $gpuMemoryNoDiscrete = $state.GpuDedicatedMemoryValue -eq $EmDash -and
+        $state.GpuDedicatedMemoryStatus -eq $StatusNoDiscreteGpu
+    $gpuNoDiscretePairLegal = $gpuUsageNoDiscrete -eq $gpuMemoryNoDiscrete
 
     [pscustomobject]@{
         ProtocolVersion = $result
@@ -453,9 +506,12 @@ if ($Command -eq 'Query') {
         DiskWriteRate = "$($state.DiskWriteRateValue) / $($state.DiskWriteRateStatus)"
         NetworkReceiveRate = "$($state.NetworkReceiveRateValue) / $($state.NetworkReceiveRateStatus)"
         NetworkSendRate = "$($state.NetworkSendRateValue) / $($state.NetworkSendRateStatus)"
+        GpuUsage = "$($state.GpuUsageValue) / $($state.GpuUsageStatus)"
+        GpuDedicatedMemory = "$($state.GpuDedicatedMemoryValue) / $($state.GpuDedicatedMemoryStatus)"
         AllDynamicMetricsStopped = [bool]$allDynamicMetricsStopped
         AllTelemetryLegal = [bool]($cpuLegal -and $memoryLegal -and
-            $temperatureLegal -and $capacityLegal -and $diskLegal -and $networkLegal)
+            $temperatureLegal -and $capacityLegal -and $diskLegal -and $networkLegal -and
+            $gpuUsageLegal -and $gpuMemoryLegal -and $gpuNoDiscretePairLegal)
     }
     return
 }

@@ -2,6 +2,7 @@
 
 #include "win32/WindowsCpuCollector.h"
 #include "win32/WindowsDiskMetricProvider.h"
+#include "win32/WindowsGpuMetricProvider.h"
 #include "win32/WindowsNetworkMetricProvider.h"
 
 #include <cstdint>
@@ -31,7 +32,8 @@ public:
         std::unique_ptr<ISystemTimesGateway> systemTimesGateway,
         std::unique_ptr<IMemoryStatusGateway> memoryStatusGateway,
         std::unique_ptr<IDiskMetricProvider> diskMetricProvider,
-        std::unique_ptr<INetworkMetricProvider> networkMetricProvider
+        std::unique_ptr<INetworkMetricProvider> networkMetricProvider,
+        std::unique_ptr<IGpuMetricProvider> gpuMetricProvider
     );
 
     [[nodiscard]] Snapshot collect() override;
@@ -41,6 +43,7 @@ private:
     std::unique_ptr<IMemoryStatusGateway> memoryStatusGateway_;
     std::unique_ptr<IDiskMetricProvider> diskMetricProvider_;
     std::unique_ptr<INetworkMetricProvider> networkMetricProvider_;
+    std::unique_ptr<IGpuMetricProvider> gpuMetricProvider_;
 };
 
 } // namespace resource_monitor::win32

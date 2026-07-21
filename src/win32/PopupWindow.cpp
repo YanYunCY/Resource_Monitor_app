@@ -11,7 +11,7 @@ namespace {
 constexpr wchar_t kPopupClassName[] = L"ResourceMonitor.PopupWindow";
 constexpr wchar_t kPopupWindowName[] = L"Resource Monitor";
 constexpr int kPanelWidthDip = 360;
-constexpr int kPanelHeightDip = 296;
+constexpr int kPanelHeightDip = 366;
 constexpr int kPanelMarginDip = 12;
 constexpr UINT_PTR kDeactivateHideTimerId = 1U;
 constexpr UINT kDeactivateHideDelayMilliseconds = 75U;
@@ -153,10 +153,13 @@ void PopupWindow::showNearWorkArea() noexcept
     }
 
     POINT cursor{};
-    if (!GetCursorPos(&cursor)) {
-        return;
+    HMONITOR monitor = nullptr;
+    if (GetCursorPos(&cursor)) {
+        monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
     }
-    const HMONITOR monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+    if (monitor == nullptr) {
+        monitor = MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST);
+    }
     MONITORINFO monitorInfo{};
     monitorInfo.cbSize = sizeof(monitorInfo);
     if (monitor == nullptr || !GetMonitorInfoW(monitor, &monitorInfo)) {
